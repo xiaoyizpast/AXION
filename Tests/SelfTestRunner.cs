@@ -326,13 +326,27 @@ namespace Omen8F06Hub.Tests
             Assert(!HardwareCoordinator.ShouldCommitPowerChange(false, false), "电池状态未变更必须忽略");
             Assert(HardwareCoordinator.ShouldCommitPowerChange(true, false) && HardwareCoordinator.ShouldCommitPowerChange(false, true), "稳定电源切换应允许提交");
 
-            // 3. 离电刷新率优选 60Hz 而非 59Hz，且默认配置不主动切换刷新率 + 开启外接屏保护
+            // 3. 离电刷新率优选 60Hz 而非 59Hz，外接屏单屏/多屏识别与 Schema v1->v2 自动安全迁移
             List<int> rates = new List<int> { 59, 60, 144, 300 };
             Assert(SystemTelemetryClient.PickPreferredLowRefreshRateHz(rates) == 60, "有 60Hz 时应优先选 60Hz 而非 59Hz");
+            Assert(!SystemTelemetryClient.IsExternalVideoOutputTechnology(11L) && !SystemTelemetryClient.IsExternalVideoOutputTechnology(13L), "内置 eDP/面板不应误判为外接显示器");
+            Assert(SystemTelemetryClient.IsExternalVideoOutputTechnology(5L) && SystemTelemetryClient.IsExternalVideoOutputTechnology(10L), "HDMI(5) 与外接 DP(10) 必须识别为外接显示器");
             AppConfig defCfg = new AppConfig();
-            Assert(!defCfg.Automation.BatteryAuto60Hz && !defCfg.Automation.AcAutoMaxHz, "默认不应自动切换刷新率");
+            Assert(!defCfg.Automation.BatteryAuto60Hz && !defCfg.Automation.AcAutoMaxHz && !defCfg.Automation.GameAutoMaxHz, "默认不应自动切换刷新率");
             Assert(defCfg.Automation.SkipRefreshSwitchWithExternalMonitor, "默认必须开启外接显示器防黑屏保护");
             Assert(defCfg.FindPreset("eco").TargetRefreshRateHz == 0, "内置静音预设默认不应强切屏幕刷新率");
+
+            // 模拟旧版 SchemaVersion=1 配置加载自动安全迁移
+            AppConfig legacyV1 = new AppConfig { SchemaVersion = 1 };
+            legacyV1.Automation.BatteryAuto60Hz = true;
+            legacyV1.Automation.AcAutoMaxHz = true;
+            legacyV1.Automation.GameAutoMaxHz = true;
+            legacyV1.Automation.SkipRefreshSwitchWithExternalMonitor = false;
+            legacyV1.FindPreset("eco").TargetRefreshRateHz = 60;
+            ConfigStore.Sanitize(legacyV1);
+            Assert(legacyV1.SchemaVersion == 2 && !legacyV1.Automation.BatteryAuto60Hz && !legacyV1.Automation.AcAutoMaxHz
+                && !legacyV1.Automation.GameAutoMaxHz && legacyV1.Automation.SkipRefreshSwitchWithExternalMonitor
+                && legacyV1.FindPreset("eco").TargetRefreshRateHz == 0, "旧版 v1 配置自动迁移防黑屏策略失败");
         }
     }
 }
