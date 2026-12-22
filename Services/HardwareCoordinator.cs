@@ -44,6 +44,9 @@ namespace Omen8F06Hub.Services
         private bool _isAdmin;
         private bool _forceSimByCli;
         private bool _lastPowerOnline;
+        private const int PowerChangeDebounceMs = 4000;
+        private readonly object _powerDebounceLock = new object();
+        private Timer _powerDebounceTimer;
 
         // 模拟模式物理仿真状态
         private double _simPhase;
@@ -69,6 +72,16 @@ namespace Omen8F06Hub.Services
         private GraphicsMode _cachedGfxMode = GraphicsMode.Discrete;
         private byte _cachedDState = 0;
         private byte _cachedGpst = 87;
+        private bool _cachedCtgp = false;
+        private bool _cachedPpab = false;
+        private HpWmiPowerReadback _cachedPowerReadback = new HpWmiPowerReadback();
+        private int _cachedIrTempC = 0;
+        private bool _cachedMaxFan = false;
+        private int _cachedFanCpuRpm = 0;
+        private int _cachedFanGpuRpm = 0;
+        private byte _lastAppliedHpcmByte = (byte)ThermalMode.Balanced_L2;
+        private bool _lastFamcAuto = true;
+        private bool _forceWmiRefresh = true;
         private int _irPl1ReductionW = 0;
         private int _lastSentFanCpu100 = -1;
         private int _lastSentFanGpu100 = -1;
@@ -135,6 +148,8 @@ namespace Omen8F06Hub.Services
             _cachedEnv = _sys.ReadEnvironmentConflicts();
             BatteryTelemetry bt = _sys.ReadBattery();
             _lastPowerOnline = bt.PowerOnline;
+            _lastAppliedHpcmByte = _config.GetActivePreset().ThermalModeByte;
+            _forceWmiRefresh = true;
 
             if (!IsSimulationMode)
             {
@@ -302,53 +317,67 @@ namespace Omen8F06Hub.Services
                 snap.GpuMemOffsetMhz = nv.MemOffsetMhz;
             }
 
-            // 2. WMI hpqBIntM
-            int rpm0, rpm1, ir;
-            if (_wmi.TryGetFanRpm(0, out rpm0)) snap.FanCpuRpm = rpm0;
-            if (_wmi.TryGetFanRpm(1, out rpm1)) snap.FanGpuRpm = rpm1;
-            if (_wmi.TryGetIrTemp(out ir)) snap.IrTempC = ir;
-            bool mf;
-            if (_wmi.TryGetMaxFan(out mf)) snap.MaxFanActive = mf;
+            // 2. WMI hpqBIntM（按变更频率分级节流：风扇 2s、IR/功耗/GPU 策略 3s，写入操作后立即强制刷新，削减 >65% ACPI/EC 流量）
+            bool pollFans = _forceWmiRefresh || (_tickCounter % 2 == 1);
+            bool pollSlowWmi = _forceWmiRefresh || (_tickCounter % 3 == 1);
+            _forceWmiRefresh = false;
 
-            HpWmiPowerReadback pr;
-            if (_wmi.TryGetPowerLimits(out pr))
+            if (pollFans)
             {
-                snap.ThermalZoneTempC = pr.RtmpC;
-                snap.ActivePl1W = pr.OsplPl1W;
-                snap.ActivePl2W = pr.OsptPl2W;
-                snap.ActiveAtppW = pr.AtppW;
+                int rpm0, rpm1;
+                if (_wmi.TryGetFanRpm(0, out rpm0)) _cachedFanCpuRpm = rpm0;
+                if (_wmi.TryGetFanRpm(1, out rpm1)) _cachedFanGpuRpm = rpm1;
             }
-            HpWmiGpuPowerReadback gpr;
-            if (_wmi.TryGetGpuPowerState(out gpr))
+            snap.FanCpuRpm = _cachedFanCpuRpm;
+            snap.FanGpuRpm = _cachedFanGpuRpm;
+
+            if (pollSlowWmi)
             {
-                snap.CtgpEnabled = gpr.Ctgp;
-                snap.PpabEnabled = gpr.Ppab;
-                _cachedDState = gpr.DState;
-                _cachedGpst = gpr.Gpst;
+                int ir;
+                if (_wmi.TryGetIrTemp(out ir)) _cachedIrTempC = ir;
+                bool mf;
+                if (_wmi.TryGetMaxFan(out mf)) _cachedMaxFan = mf;
+
+                HpWmiPowerReadback pr;
+                if (_wmi.TryGetPowerLimits(out pr)) _cachedPowerReadback = pr;
+
+                HpWmiGpuPowerReadback gpr;
+                if (_wmi.TryGetGpuPowerState(out gpr))
+                {
+                    _cachedCtgp = gpr.Ctgp;
+                    _cachedPpab = gpr.Ppab;
+                    _cachedDState = gpr.DState;
+                    _cachedGpst = gpr.Gpst;
+                }
             }
+            snap.IrTempC = _cachedIrTempC;
+            snap.MaxFanActive = _cachedMaxFan;
+            if (_cachedPowerReadback != null)
+            {
+                snap.ThermalZoneTempC = _cachedPowerReadback.RtmpC;
+                snap.ActivePl1W = _cachedPowerReadback.OsplPl1W;
+                snap.ActivePl2W = _cachedPowerReadback.OsptPl2W;
+                snap.ActiveAtppW = _cachedPowerReadback.AtppW;
+            }
+            snap.CtgpEnabled = _cachedCtgp;
+            snap.PpabEnabled = _cachedPpab;
             snap.CurrentGraphicsMode = _cachedGfxMode;
 
-            // 3. PawnIO EC
-            EcSnapshotData ec;
-            if (_pawnIo.TryReadEcSnapshot(out ec))
+            // 3. 安全零冲突 CPU 温度通道：AMD Zen 5 SMN (PCI 0x00059800，零 EC 端口访问)，失败自动回退 ACPI RTMP
+            int smnCpuTemp;
+            if (_pawnIo.TryReadCpuSmnTempC(out smnCpuTemp))
             {
-                snap.CpuTempC = ec.CpuTempC;
-                if (snap.ThermalZoneTempC == 0) snap.ThermalZoneTempC = ec.RtmpC;
-                if (!snap.GpuAvailable) snap.GpuTempC = ec.GpuTempC;
-                if (snap.IrTempC == 0) snap.IrTempC = ec.IrTempC;
-                snap.TargetFanCpu100Rpm = ec.Srp1;
-                snap.TargetFanGpu100Rpm = ec.Srp2;
-                snap.RawHpcmByte = ec.HpCm;
-                snap.FamcAutoBit = (ec.Ec51 & 0x01) != 0;
-                snap.EbhmBatteryHealthBit = (ec.Ec51 & 0x02) != 0;
-                snap.RawEc62Byte = ec.Ec62;
-                if (snap.FanCpuRpm == 0 && ec.Fan1Rpm > 0) snap.FanCpuRpm = ec.Fan1Rpm;
-                if (snap.FanGpuRpm == 0 && ec.Fan2Rpm > 0) snap.FanGpuRpm = ec.Fan2Rpm;
+                snap.CpuTempC = smnCpuTemp;
             }
             else
             {
                 snap.CpuTempC = snap.ThermalZoneTempC;
             }
+            snap.TargetFanCpu100Rpm = (_lastSentFanCpu100 > 0) ? _lastSentFanCpu100 : 0;
+            snap.TargetFanGpu100Rpm = (_lastSentFanGpu100 > 0) ? _lastSentFanGpu100 : 0;
+            snap.RawHpcmByte = _lastAppliedHpcmByte;
+            snap.FamcAutoBit = _lastFamcAuto;
+            snap.EbhmBatteryHealthBit = IsBatteryHealthOn(_cachedBiosSnap.BatteryHealthManager);
 
             // 4. PawnIO MSR (RAPL + APERF/MPERF + CPPC)
             CpuMsrSample msr;
@@ -498,14 +527,19 @@ namespace Omen8F06Hub.Services
                     {
                         _wmi.SetFanSpeed100Rpm(0, 0);
                         _wmi.SetMaxFanOrKeepalive(false);
+                        _lastFamcAuto = true;
                     }
                     else
                     {
                         // 8F06 实测铁律：必须保证 FAMC=0 软件控扇生效
-                        if (snap.FamcAutoBit)
+                        if (_lastFamcAuto)
                         {
                             ThermalMode tm = (ThermalMode)active.ThermalModeByte;
-                            _wmi.SetThermalMode(tm, false);
+                            if (_wmi.SetThermalMode(tm, false).Success)
+                            {
+                                _lastAppliedHpcmByte = (byte)tm;
+                                _lastFamcAuto = false;
+                            }
                         }
                         _wmi.SetMaxFanOrKeepalive(false);
                         _wmi.SetFanSpeed100Rpm(eval.TargetCpu100Rpm, eval.TargetGpu100Rpm);
@@ -570,7 +604,12 @@ namespace Omen8F06Hub.Services
             ThermalMode tm = (ThermalMode)p.ThermalModeByte;
             bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios);
             HardwareOpResult r1 = _wmi.SetThermalMode(tm, famcAuto);
-            if (!r1.Success) warnings.Add("模式切换: " + r1.UserMessage);
+            if (r1.Success)
+            {
+                _lastAppliedHpcmByte = (byte)tm;
+                _lastFamcAuto = famcAuto;
+            }
+            else warnings.Add("模式切换: " + r1.UserMessage);
 
             // 等待 EC 稳定再触发 NPCF 联动
             Thread.Sleep(300);
@@ -599,8 +638,8 @@ namespace Omen8F06Hub.Services
                 _nvml.SetGpuClockLimit(p.GpuClockLimitMhz);
             }
 
-            // 步骤 6：可选刷新率与 Windows 电源计划联动
-            if (p.TargetRefreshRateHz > 0)
+            // 步骤 6：可选刷新率与 Windows 电源计划联动（多屏/外接显示器保护生效时跳过刷新率切换防黑屏）
+            if (p.TargetRefreshRateHz > 0 && !AutomationEngine.ShouldSkipRefreshSwitchForExternalMonitor(this))
             {
                 SystemTelemetryClient.SetRefreshRateHz(p.TargetRefreshRateHz);
             }
@@ -610,6 +649,7 @@ namespace Omen8F06Hub.Services
                 _cachedPowerPlan = p.WindowsPowerPlan;
             }
 
+            _forceWmiRefresh = true;
             SaveConfigQuiet();
             PollTelemetryTick();
             RaiseOsd(osdTitle, osdSub);
@@ -639,6 +679,7 @@ namespace Omen8F06Hub.Services
             }
             ThermalMode tm = (ThermalMode)p.ThermalModeByte;
             bool applyTpp = (tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8);
+            _forceWmiRefresh = true;
             return _wmi.SetPowerLimits(s1, s2, st, applyTpp);
         }
 
@@ -657,10 +698,13 @@ namespace Omen8F06Hub.Services
             bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios);
             HardwareOpResult r1 = _wmi.SetThermalMode(mode, famcAuto);
             if (!r1.Success) return r1;
+            _lastAppliedHpcmByte = (byte)mode;
+            _lastFamcAuto = famcAuto;
             Thread.Sleep(300);
             _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
             bool applyTpp = (mode == ThermalMode.Performance_L7 || mode == ThermalMode.Unleashed_L8);
             _wmi.SetPowerLimits(p.CpuPl1W, p.CpuPl2W, p.TppW, applyTpp);
+            _forceWmiRefresh = true;
             return HardwareOpResult.Ok("已切换模式并联动刷新 NPCF：" + HardwareConstants.GetThermalModeDisplayName(mode));
         }
 
@@ -705,6 +749,7 @@ namespace Omen8F06Hub.Services
             }
             HardwareOpResult r1 = _wmi.SetGpuPowerPolicy(ctgp, ppab, _cachedDState, _cachedGpst);
             HardwareOpResult r2 = _nvml.SetClockOffsets(sCore, sMem);
+            _forceWmiRefresh = true;
             if (r1.Success && r2.Success) return HardwareOpResult.Ok("GPU 功耗与频率偏移均已应用");
             return HardwareOpResult.Fail(string.Format("GPU 应用部分异常：{0} / {1}", r1.UserMessage, r2.UserMessage),
                 (r1.RawErrorContext ?? "") + " " + (r2.RawErrorContext ?? ""));
@@ -1036,7 +1081,8 @@ namespace Omen8F06Hub.Services
             else if (_isAdmin)
             {
                 if (!_wmi.IsAvailable) _wmi.Initialize();
-                if (!_pawnIo.EcReady) _pawnIo.InitializeAll();
+                if (!_pawnIo.SmuReady || !_pawnIo.MsrReady) _pawnIo.InitializeAll();
+                _forceWmiRefresh = true;
                 _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
                 GraphicsMode gm;
                 if (_wmi.TryGetGraphicsMode(out gm)) _cachedGfxMode = gm;
@@ -1118,21 +1164,63 @@ namespace Omen8F06Hub.Services
             }
         }
 
+        public static bool ShouldCommitPowerChange(bool lastCommittedOnline, bool confirmedOnlineAfterDebounce)
+        {
+            return lastCommittedOnline != confirmedOnlineAfterDebounce;
+        }
+
+        private static bool IsBatteryHealthOn(string bhmValue)
+        {
+            if (string.IsNullOrEmpty(bhmValue)) return false;
+            return bhmValue.IndexOf("On", StringComparison.OrdinalIgnoreCase) >= 0
+                || bhmValue.IndexOf("Enable", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private void OnHooksPowerChanged()
         {
-            BatteryTelemetry bt = _sys.ReadBattery();
-            if (bt.PowerOnline == _lastPowerOnline) return;
-            _lastPowerOnline = bt.PowerOnline;
-            if (_config.Automation != null && _config.Automation.Enabled && _config.Automation.AutoAcBatterySwitch)
+            // 4 秒瞬态电源防抖：彻底拦截 1~2 秒伪交流电闪断，避免误切预设与外接显示器黑屏重握
+            lock (_powerDebounceLock)
             {
-                _automation.HandlePowerLineChanged(this, bt.PowerOnline);
+                if (_disposed) return;
+                if (_powerDebounceTimer == null)
+                {
+                    _powerDebounceTimer = new Timer(OnPowerDebounceElapsed, null, PowerChangeDebounceMs, Timeout.Infinite);
+                }
+                else
+                {
+                    _powerDebounceTimer.Change(PowerChangeDebounceMs, Timeout.Infinite);
+                }
             }
-            else if (_config.AutoSwitchOnAcChange)
+        }
+
+        private void OnPowerDebounceElapsed(object state)
+        {
+            if (_disposed) return;
+            try
             {
-                string target = bt.PowerOnline ? _config.AcPresetId : _config.BatteryPresetId;
-                AppLogger.Info("POWER", string.Format("电源状态变更为 {0}，自动切换预设 -> {1}",
-                    bt.PowerOnline ? "AC 交流供电" : "电池供电", target));
-                ApplyPreset(target);
+                BatteryTelemetry bt = _sys.ReadBattery();
+                if (!ShouldCommitPowerChange(_lastPowerOnline, bt.PowerOnline))
+                {
+                    AppLogger.Info("POWER", string.Format("检测到 <{0}s 瞬态电源抖动，当前仍为 {1}，已自动忽略",
+                        PowerChangeDebounceMs / 1000, bt.PowerOnline ? "AC 交流供电" : "电池供电"));
+                    return;
+                }
+                _lastPowerOnline = bt.PowerOnline;
+                if (_config.Automation != null && _config.Automation.Enabled && _config.Automation.AutoAcBatterySwitch)
+                {
+                    _automation.HandlePowerLineChanged(this, bt.PowerOnline);
+                }
+                else if (_config.AutoSwitchOnAcChange)
+                {
+                    string target = bt.PowerOnline ? _config.AcPresetId : _config.BatteryPresetId;
+                    AppLogger.Info("POWER", string.Format("电源状态稳定变更为 {0}，自动切换预设 -> {1}",
+                        bt.PowerOnline ? "AC 交流供电" : "电池供电", target));
+                    ApplyPreset(target);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("POWER", "电源防抖回调处理异常", ex.Message);
             }
         }
 
@@ -1208,6 +1296,14 @@ namespace Omen8F06Hub.Services
             {
                 try { _loopTimer.Dispose(); } catch { }
                 _loopTimer = null;
+            }
+            lock (_powerDebounceLock)
+            {
+                if (_powerDebounceTimer != null)
+                {
+                    try { _powerDebounceTimer.Dispose(); } catch { }
+                    _powerDebounceTimer = null;
+                }
             }
             RestoreSafeHardwareState();
             try { _hooks.Dispose(); } catch { }

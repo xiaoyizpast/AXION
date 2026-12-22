@@ -520,9 +520,10 @@ namespace Omen8F06Hub.Hardware
         }
 
         /// <summary>
-        /// 动效帧极速静音下发：
+        /// 动效帧极速无阻塞下发：
         ///   - 使用 Monitor.TryEnter(5ms) 主动礼让高优先级温控/风扇 WMI 调用，绝不阻塞游戏控扇；
-        ///   - 缓存 LM02 128B 颜色模板，避免每帧重复读；不写高频审计日志防磁盘膨胀。
+        ///   - 默认双路(0)与基础(2)模式逐帧仅走非阻塞 LM03 (DSDT Stall 15us, <1ms)，彻底杜绝 LM0B 阻塞式 EC 邮箱 (Sleep 10ms×10) 引发 ACPI ID=13 超时；
+        ///   - 仅当用户手动强制选仅 Dojo(1) 模式时才允许走 LM0B（且由 LightingController 自动限速至 >=350ms/帧）。
         /// </summary>
         public bool WriteFourZoneFrameFast(byte[,] zoneRgb4x3, int brightnessPct, int protocolMode)
         {
@@ -562,7 +563,8 @@ namespace Omen8F06Hub.Hardware
                         okAny = true;
                 }
 
-                if (protocolMode == 0 || protocolMode == 1)
+                // 仅在用户显式选择「仅 Dojo(1)」时逐帧调用阻塞型 LM0B；默认(0)仅在启动时调用一次 LM0B 清态，逐帧纯走非阻塞 LM03
+                if (protocolMode == 1)
                 {
                     byte bright255 = MapBrightnessPctToDojo255(brightnessPct);
                     byte[] data = new byte[128];

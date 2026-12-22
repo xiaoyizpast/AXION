@@ -136,20 +136,15 @@ namespace Omen8F06Hub.Hardware
     }
 
     /// <summary>
-    /// PawnIO 签名内核驱动统一硬件层（EC / AMD CPPC+RAPL MSR / Fire Range SMU）。
+    /// PawnIO 签名内核驱动统一硬件层（AMD Zen 5 SMN 温度 + CPPC/RAPL MSR + Fire Range SMU）。
     /// 安全铁律：
     ///   - 严格白名单：MSR 写入仅允许 0xC00102B3 (CPPC_REQ)，绝不写 P-State 表 0xC0010064！
-    ///   - EC 访问强制持有 Global\Access_EC 互斥锁；
-    ///   - SMU 访问强制持有 Global\Access_PCI 互斥锁。
+    ///   - 彻底禁止裸 EC 端口 (0x62/0x66) 后台轮询，杜绝与 Windows ACPI.sys 抢占引发 ACPI ID=13/15 与伪断电；
+    ///   - SMU/SMN 访问强制持有 Global\Access_PCI 互斥锁。
     /// </summary>
     public class PawnIoHal : IDisposable
     {
-        private const int EC_DATA = 0x62;
-        private const int EC_SC = 0x66;
-        private const int OBF = 0x01;
-        private const int IBF = 0x02;
-        private const int RD_EC = 0x80;
-        private const int WR_EC = 0x81;
+        private const uint SMN_THM_TCON_CUR_TMP = 0x00059800;
 
         private const uint MSR_MPERF = 0xC00000E7;
         private const uint MSR_APERF = 0xC00000E8;
@@ -157,11 +152,10 @@ namespace Omen8F06Hub.Hardware
         private const uint MSR_PKG_ENERGY = 0xC001029B;
         private const uint MSR_CPPC_REQ = 0xC00102B3;
 
-        private PawnModuleHandle _ecMod;
         private PawnModuleHandle _amdMod;
         private PawnModuleHandle _smuMod;
 
-        private readonly ChannelCircuitBreaker _ecBreaker = new ChannelCircuitBreaker("PawnIO_EC", 3);
+        private readonly ChannelCircuitBreaker _ecBreaker = new ChannelCircuitBreaker("AMD_SMN_TEMP", 3);
         private readonly ChannelCircuitBreaker _msrBreaker = new ChannelCircuitBreaker("PawnIO_MSR", 3);
         private readonly ChannelCircuitBreaker _smuBreaker = new ChannelCircuitBreaker("PawnIO_SMU", 3);
 
@@ -177,7 +171,8 @@ namespace Omen8F06Hub.Hardware
         public ChannelCircuitBreaker MsrBreaker { get { return _msrBreaker; } }
         public ChannelCircuitBreaker SmuBreaker { get { return _smuBreaker; } }
 
-        public bool EcReady { get { return _ecMod != null; } }
+        // EcReady 现在映射至安全无冲突的 AMD SMN 温度通道（彻底零裸 EC 端口访问）
+        public bool EcReady { get { return _smuMod != null; } }
         public bool MsrReady { get { return _amdMod != null; } }
         public bool SmuReady { get { return _smuMod != null; } }
         public string SmuVersionStr { get; private set; }
@@ -190,16 +185,7 @@ namespace Omen8F06Hub.Hardware
 
         public void InitializeAll()
         {
-            try
-            {
-                _ecMod = new PawnModuleHandle("LpcACPIEC.bin");
-                _ecBreaker.RecordSuccess();
-                AppLogger.Info("PAWNIO", "LpcACPIEC.bin 加载成功");
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("PAWNIO", "LpcACPIEC.bin 加载失败", ex.Message);
-            }
+            AppLogger.Info("PAWNIO", "已禁用裸 EC (0x62/0x66) 端口轮询，CPU 温度改由 AMD Zen 5 SMN + ACPI WMI 安全通道提供");
 
             try
             {
@@ -223,7 +209,16 @@ namespace Omen8F06Hub.Hardware
                 _smuMod = new PawnModuleHandle("RyzenSMU.bin");
                 ProbeSmuVersion();
                 _smuBreaker.RecordSuccess();
-                AppLogger.Info("PAWNIO", string.Format("RyzenSMU.bin 加载成功 (code_name={0}, SMU={1})", SmuCodeNameId, SmuVersionStr));
+                int smnT;
+                if (TryReadCpuSmnTempC(out smnT))
+                {
+                    AppLogger.Info("PAWNIO", string.Format("RyzenSMU.bin 加载成功 (code_name={0}, SMU={1}, SMN Tctl={2}°C)", SmuCodeNameId, SmuVersionStr, smnT));
+                }
+                else
+                {
+                    _ecBreaker.RecordSuccess();
+                    AppLogger.Info("PAWNIO", string.Format("RyzenSMU.bin 加载成功 (code_name={0}, SMU={1}, SMN 温度将回退至 ACPI RTMP)", SmuCodeNameId, SmuVersionStr));
+                }
             }
             catch (Exception ex)
             {
@@ -231,32 +226,48 @@ namespace Omen8F06Hub.Hardware
             }
         }
 
-        // ─── EC 只读快照与 8F06 兜底恢复 ──────────────────────────────
-        public bool TryReadEcByte(int offset, out byte value)
+        /// <summary>
+        /// 解码 AMD Family 17h/19h/1Ah (Zen 1~Zen 5 / 9955HX) SMN THM_TCON_CUR_TMP (0x00059800) 温度寄存器。
+        /// 遵循 Linux k10temp 规范：bit[31:21] * 0.125°C，若 bit[19]=1 则减去 49°C 偏移。
+        /// </summary>
+        public static bool DecodeAmdSmnTempC(uint rawReg, out int tempC)
         {
-            value = 0;
-            if (_ecMod == null) return false;
+            tempC = 0;
+            if (rawReg == 0u || rawReg == 0xFFFFFFFFu) return false;
+            double tctl = ((rawReg >> 21) & 0x7FFu) * 0.125;
+            if ((rawReg & (1u << 19)) != 0u) tctl -= 49.0;
+            if (tctl < 10.0 || tctl > 120.0) return false;
+            tempC = (int)Math.Round(tctl);
+            return true;
+        }
+
+        /// <summary>
+        /// 通过 PCI SMN 读取 9955HX 实时封装温度（完全不接触 EC 0x62/0x66 端口，与 ACPI.sys 零冲突）。
+        /// </summary>
+        public bool TryReadCpuSmnTempC(out int tempC)
+        {
+            tempC = 0;
+            if (_smuMod == null) return false;
             string blocked;
             if (!_ecBreaker.AllowAttempt(out blocked)) return false;
 
-            using (Mutex mtx = new Mutex(false, @"Global\Access_EC"))
+            using (Mutex mtx = new Mutex(false, @"Global\Access_PCI"))
             {
                 bool locked = false;
                 try
                 {
-                    try { locked = mtx.WaitOne(1500); }
+                    try { locked = mtx.WaitOne(1000); }
                     catch (AbandonedMutexException) { locked = true; }
-                    if (!locked) { _ecBreaker.RecordFailure("Global\\Access_EC 超时"); return false; }
+                    if (!locked) return false;
 
-                    DrainEc();
-                    if (!WaitEcFlag(IBF, false)) return false;
-                    PioWrite(EC_SC, RD_EC);
-                    if (!WaitEcFlag(IBF, false)) return false;
-                    PioWrite(EC_DATA, (byte)(offset & 0xFF));
-                    if (!WaitEcFlag(OBF, true)) return false;
-                    value = PioRead(EC_DATA);
-                    _ecBreaker.RecordSuccess();
-                    return true;
+                    uint raw;
+                    if (!ReadSmuReg(SMN_THM_TCON_CUR_TMP, out raw)) return false;
+                    if (DecodeAmdSmnTempC(raw, out tempC))
+                    {
+                        _ecBreaker.RecordSuccess();
+                        return true;
+                    }
+                    return false;
                 }
                 catch (Exception ex)
                 {
@@ -270,59 +281,17 @@ namespace Omen8F06Hub.Hardware
             }
         }
 
-        public bool TryReadEcSnapshot(out EcSnapshotData snap)
+        // 裸 EC 端口 (0x62/0x66) 已永久禁用以防止与 Windows ACPI.sys 并发抢占引发 ACPI ID=13/15 与伪交流电闪断。
+        public bool TryReadEcByte(int offset, out byte value)
         {
-            snap = new EcSnapshotData();
-            if (_ecMod == null) return false;
-            byte v;
-            int okCount = 0;
-            if (TryReadEcByte(0x57, out v)) { snap.CpuTempC = v; okCount++; }
-            if (TryReadEcByte(0x58, out v)) { snap.RtmpC = v; okCount++; }
-            if (TryReadEcByte(0xB7, out v)) { snap.GpuTempC = v; okCount++; }
-            if (TryReadEcByte(0x48, out v)) { snap.IrTempC = v; okCount++; }
-            if (TryReadEcByte(0x34, out v)) { snap.Srp1 = v; okCount++; }
-            if (TryReadEcByte(0x35, out v)) { snap.Srp2 = v; okCount++; }
-            if (TryReadEcByte(0x37, out v)) { snap.Ospl = v; okCount++; }
-            if (TryReadEcByte(0x38, out v)) { snap.Ospt = v; okCount++; }
-            if (TryReadEcByte(0x95, out v)) { snap.HpCm = v; okCount++; }
-            if (TryReadEcByte(0x51, out v)) { snap.Ec51 = v; okCount++; }
-            if (TryReadEcByte(0x62, out v)) { snap.Ec62 = v; okCount++; }
-            if (TryReadEcByte(0xEC, out v)) { snap.EcEc = v; okCount++; }
-            byte b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-            if (TryReadEcByte(0xB0, out b0) && TryReadEcByte(0xB1, out b1)) snap.Fan1Rpm = (b1 << 8) | b0;
-            if (TryReadEcByte(0xB2, out b2) && TryReadEcByte(0xB3, out b3)) snap.Fan2Rpm = (b3 << 8) | b2;
-            return okCount >= 4;
-        }
-
-        private byte PioRead(int port)
-        {
-            ulong[] o; int g;
-            _ecMod.ExecuteHr("ioctl_pio_read", new ulong[] { (ulong)port }, 1, out o, out g);
-            return (byte)(o[0] & 0xFF);
-        }
-
-        private void PioWrite(int port, byte val)
-        {
-            ulong[] o; int g;
-            _ecMod.ExecuteHr("ioctl_pio_write", new ulong[] { (ulong)port, (ulong)val }, 0, out o, out g);
-        }
-
-        private bool WaitEcFlag(int mask, bool wantSet)
-        {
-            for (int i = 0; i < 600; i++)
-            {
-                if (((PioRead(EC_SC) & mask) != 0) == wantSet) return true;
-            }
+            value = 0;
             return false;
         }
 
-        private void DrainEc()
+        public bool TryReadEcSnapshot(out EcSnapshotData snap)
         {
-            for (int i = 0; i < 16; i++)
-            {
-                if ((PioRead(EC_SC) & OBF) == 0) break;
-                PioRead(EC_DATA);
-            }
+            snap = new EcSnapshotData();
+            return false;
         }
 
         // ─── AMD MSR：RAPL 功耗 + APERF/MPERF 频率 + CPPC 精准限频 ───
@@ -634,7 +603,6 @@ namespace Omen8F06Hub.Hardware
         {
             if (_smuMod != null) { _smuMod.Dispose(); _smuMod = null; }
             if (_amdMod != null) { _amdMod.Dispose(); _amdMod = null; }
-            if (_ecMod != null) { _ecMod.Dispose(); _ecMod = null; }
         }
     }
 }
