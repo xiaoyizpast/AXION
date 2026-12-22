@@ -416,6 +416,26 @@ namespace Omen8F06Hub.Hardware
             return list;
         }
 
+        public static int GetConnectedDisplayCount()
+        {
+            try
+            {
+                System.Windows.Forms.Screen[] screens = System.Windows.Forms.Screen.AllScreens;
+                return (screens != null && screens.Length > 0) ? screens.Length : 1;
+            }
+            catch { return 1; }
+        }
+
+        /// <summary>
+        /// 离电省电优先选择整数 60 Hz 而非分数 59 Hz，避免部分外接显示器在 59 Hz 下触发异常重握。
+        /// </summary>
+        public static int PickPreferredLowRefreshRateHz(List<int> sortedRates)
+        {
+            if (sortedRates == null || sortedRates.Count == 0) return 60;
+            if (sortedRates.Contains(60)) return 60;
+            return sortedRates[0];
+        }
+
         public static HardwareOpResult SetRefreshRateHz(int targetHz)
         {
             List<int> supported = GetSupportedRefreshRatesHz();

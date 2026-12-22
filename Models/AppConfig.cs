@@ -38,6 +38,7 @@ namespace Omen8F06Hub.Models
         public bool AutoAcBatterySwitch { get; set; }
         public bool BatteryAuto60Hz { get; set; }
         public bool AcAutoMaxHz { get; set; }
+        public bool SkipRefreshSwitchWithExternalMonitor { get; set; }
         public bool BatteryAutoEcoQoS { get; set; }
         public bool GameAutoBoostEnabled { get; set; }
         public string GamePresetId { get; set; }
@@ -52,8 +53,9 @@ namespace Omen8F06Hub.Models
         {
             Enabled = true;
             AutoAcBatterySwitch = true;
-            BatteryAuto60Hz = true;
-            AcAutoMaxHz = true;
+            BatteryAuto60Hz = false;
+            AcAutoMaxHz = false;
+            SkipRefreshSwitchWithExternalMonitor = true;
             BatteryAutoEcoQoS = true;
             GameAutoBoostEnabled = true;
             GamePresetId = "gpu_priority";
@@ -296,7 +298,7 @@ namespace Omen8F06Hub.Models
                     FanModeInt = (int)FanControlMode.OfficialDefaultCurve,
                     ManualFanCpu100Rpm = 0,
                     ManualFanGpu100Rpm = 0,
-                    TargetRefreshRateHz = 60,
+                    TargetRefreshRateHz = 0,
                     GpuClockLimitMhz = 0,
                     WindowsPowerPlan = "power_saver"
                 },
