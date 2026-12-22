@@ -1,0 +1,21 @@
+# Build outputs & binaries
+*.exe
+*.dll
+*.pdb
+*.old
+*.lnk
+*.tmp
+*.log
+dist/
+obj/
+bin/
+
+# Local test & generated artifacts
+selftest_report.txt
+Assets/omen8f06.ico
+
+# IDE & OS clutter
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
