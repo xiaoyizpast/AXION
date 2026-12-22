@@ -60,7 +60,7 @@ namespace Omen8F06Hub.Models
             GameAutoBoostEnabled = true;
             GamePresetId = "gpu_priority";
             GameAutoWinLock = true;
-            GameAutoMaxHz = true;
+            GameAutoMaxHz = false;
             GameAutoOverlay = true;
             LowBatteryGuardEnabled = true;
             LowBatteryThresholdPct = 25;
@@ -242,7 +242,7 @@ namespace Omen8F06Hub.Models
 
         public AppConfig()
         {
-            SchemaVersion = 1;
+            SchemaVersion = 2;
             ActivePresetId = "office";
             ForceSimulationMode = false;
             CloseToTray = true;
@@ -343,8 +343,8 @@ namespace Omen8F06Hub.Models
                     CppcEpp = 64,
                     GpuCtgp = true,
                     GpuPpab = true,
-                    GpuCoreOffsetMhz = 100,
-                    GpuMemOffsetMhz = 100,
+                    GpuCoreOffsetMhz = 0,
+                    GpuMemOffsetMhz = 0,
                     FanModeInt = (int)FanControlMode.OfficialPerformanceCurve,
                     ManualFanCpu100Rpm = 0,
                     ManualFanGpu100Rpm = 0,
@@ -356,7 +356,7 @@ namespace Omen8F06Hub.Models
                 {
                     Id = "gpu_priority",
                     Name = "GPU 优先",
-                    Subtitle = "3A 游戏甜点 · CPU 45W 控温 + GPU 满血 115W +150/+200",
+                    Subtitle = "3A 游戏甜点 · CPU 45W 控温 + GPU 满血 115W",
                     AccentHex = "#A78BFA",
                     ThermalModeByte = (byte)ThermalMode.Performance_L7,
                     CpuPl1W = 45,
@@ -368,8 +368,8 @@ namespace Omen8F06Hub.Models
                     CppcEpp = 32,
                     GpuCtgp = true,
                     GpuPpab = true,
-                    GpuCoreOffsetMhz = 150,
-                    GpuMemOffsetMhz = 200,
+                    GpuCoreOffsetMhz = 0,
+                    GpuMemOffsetMhz = 0,
                     FanModeInt = (int)FanControlMode.OfficialPerformanceCurve,
                     ManualFanCpu100Rpm = 0,
                     ManualFanGpu100Rpm = 0,
@@ -381,7 +381,7 @@ namespace Omen8F06Hub.Models
                 {
                     Id = "unleashed",
                     Name = "满血大师",
-                    Subtitle = "L8 大师 · 105W + 102W TPP + 115W TGP · +150/+200",
+                    Subtitle = "L8 大师 · 105W + 102W TPP + 115W TGP",
                     AccentHex = "#F43F5E",
                     ThermalModeByte = (byte)ThermalMode.Unleashed_L8,
                     CpuPl1W = 105,
@@ -393,8 +393,8 @@ namespace Omen8F06Hub.Models
                     CppcEpp = 0,
                     GpuCtgp = true,
                     GpuPpab = true,
-                    GpuCoreOffsetMhz = 150,
-                    GpuMemOffsetMhz = 200,
+                    GpuCoreOffsetMhz = 0,
+                    GpuMemOffsetMhz = 0,
                     FanModeInt = (int)FanControlMode.OfficialUnleashedCurve,
                     ManualFanCpu100Rpm = 0,
                     ManualFanGpu100Rpm = 0,
@@ -590,6 +590,19 @@ namespace Omen8F06Hub.Models
             if (cfg.Automation == null) cfg.Automation = new AutomationConfig();
             if (cfg.Automation.GameProcessNames == null) cfg.Automation.GameProcessNames = AutomationConfig.CreateDefaultGameList();
             cfg.Automation.LowBatteryThresholdPct = Clamp(cfg.Automation.LowBatteryThresholdPct, 10, 50);
+
+            // Schema v1 -> v2 安全迁移：关闭旧版默认自动切刷新率并强制开启外接显示器防黑屏保护
+            if (cfg.SchemaVersion < 2)
+            {
+                cfg.SchemaVersion = 2;
+                cfg.Automation.BatteryAuto60Hz = false;
+                cfg.Automation.AcAutoMaxHz = false;
+                cfg.Automation.GameAutoMaxHz = false;
+                cfg.Automation.SkipRefreshSwitchWithExternalMonitor = true;
+                PresetProfile ecoPreset = cfg.FindPreset("eco");
+                if (ecoPreset != null && ecoPreset.TargetRefreshRateHz == 60)
+                    ecoPreset.TargetRefreshRateHz = 0;
+            }
 
             if (cfg.CoreKeep == null) cfg.CoreKeep = new CoreKeepConfig();
             if (cfg.CoreKeep.Rules == null) cfg.CoreKeep.Rules = new List<CoreKeepRule>();
