@@ -427,6 +427,50 @@ namespace Omen8F06Hub.Hardware
         }
 
         /// <summary>
+        /// 判断 WmiMonitorConnectionParams.VideoOutputTechnology 是否属于外接显示器接口（HDMI/DP/DVI/VGA 等）。
+        /// 内置笔记本面板为 11 (INTERNAL) / 13 (eDP) / 14 (UDI_EMBEDDED) / 0x80000000。
+        /// </summary>
+        public static bool IsExternalVideoOutputTechnology(long videoOutputTech)
+        {
+            if (videoOutputTech < 0) return false;
+            if (videoOutputTech == 11L || videoOutputTech == 13L || videoOutputTech == 14L || videoOutputTech == 0x80000000L)
+                return false;
+            return true;
+        }
+
+        /// <summary>
+        /// 检测当前是否连接了外接显示器（同时覆盖「多屏扩展/复制」与「仅第二屏幕/合盖单外接屏」场景）。
+        /// 仅查询显示驱动 WMI (WmiMonitorConnectionParams)，完全不接触 EC。
+        /// </summary>
+        public static bool HasExternalDisplayConnected()
+        {
+            if (GetConnectedDisplayCount() > 1) return true;
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher(@"root\wmi", "SELECT Active, VideoOutputTechnology FROM WmiMonitorConnectionParams"))
+                using (ManagementObjectCollection col = s.Get())
+                {
+                    foreach (ManagementObject mo in col)
+                    {
+                        using (mo)
+                        {
+                            object actObj = mo["Active"];
+                            if (actObj is bool && !(bool)actObj) continue;
+                            object techObj = mo["VideoOutputTechnology"];
+                            if (techObj != null)
+                            {
+                                long tech = Convert.ToInt64(techObj);
+                                if (IsExternalVideoOutputTechnology(tech)) return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
         /// 离电省电优先选择整数 60 Hz 而非分数 59 Hz，避免部分外接显示器在 59 Hz 下触发异常重握。
         /// </summary>
         public static int PickPreferredLowRefreshRateHz(List<int> sortedRates)
