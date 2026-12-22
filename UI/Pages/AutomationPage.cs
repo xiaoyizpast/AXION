@@ -114,7 +114,7 @@ namespace Omen8F06Hub.UI.Pages
             CheckBox chkExtGuard = UiFactory.CreateToggle("", ac.SkipRefreshSwitchWithExternalMonitor);
             chkExtGuard.Click += delegate { ac.SkipRefreshSwitchWithExternalMonitor = (chkExtGuard.IsChecked == true); _coord.SaveConfigQuiet(); };
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE7F8", "外接显示器防黑屏保护（推荐开启）",
-                "检测到外接显示器（多屏模式）时自动跳过刷新率切换，彻底防止 DP/HDMI 重握短暂黑屏（电源插拔事件同时内置 4 秒瞬态防抖）", chkExtGuard));
+                "检测到外接显示器（无论多屏扩展或仅第二屏幕模式）时自动跳过所有刷新率切换，彻底防止 DP/HDMI 重握短暂黑屏（电源插拔同时内置 4 秒防抖）", chkExtGuard));
 
             // ─── 游戏自动加速感知 ──────────────────────────────────────────
             root.Children.Add(UiFactory.CreateSectionHeader("\uE7FC", "游戏自动加速感知（启动即满血，关闭自动还原）"));
