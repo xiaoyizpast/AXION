@@ -167,9 +167,9 @@ namespace Omen8F06Hub.Services
         {
             if (coord != null && coord.Config != null && coord.Config.Automation != null
                 && coord.Config.Automation.SkipRefreshSwitchWithExternalMonitor
-                && SystemTelemetryClient.GetConnectedDisplayCount() > 1)
+                && SystemTelemetryClient.HasExternalDisplayConnected())
             {
-                AppLogger.Info("DISPLAY", "检测到外接显示器（多屏模式），已自动跳过自动切换刷新率以防黑屏重握");
+                AppLogger.Info("DISPLAY", "检测到外接显示器（含仅第二屏幕/多屏模式），已自动跳过自动切换刷新率以防黑屏重握");
                 return true;
             }
             return false;
