@@ -35,6 +35,7 @@ namespace Omen8F06Hub.Tests
             RunTest(results, "9. Lighting Dojo 40 组合位域黄金表与亮度映射", TestDojoLightingGoldenTable);
             RunTest(results, "10. AppConfig 越界净化、单调曲线校验与 JSON 往返", TestConfigSanitizeRoundTrip);
             RunTest(results, "11. HardwareCoordinator 全流程模拟模式集成（预设/除尘/CO/安全退出）", TestSimulatedCoordinatorFlow);
+            RunTest(results, "12. 零 EC 抢占安全（AMD SMN 温度解码 / 4s 电源防抖 / 多屏防黑屏默认策略）", TestZeroEcConflictAndPowerDebounce);
 
             int pass = 0;
             StringBuilder sb = new StringBuilder();
@@ -308,6 +309,30 @@ namespace Omen8F06Hub.Tests
             {
                 ConfigStore.SuppressDiskWrites = prevSuppress;
             }
+        }
+
+        private static void TestZeroEcConflictAndPowerDebounce()
+        {
+            // 1. AMD Zen 5 SMN THM_TCON_CUR_TMP (0x00059800) 解码校验（普通区间 + bit19 -49°C 偏移 + 非法值拦截）
+            int t;
+            uint raw65 = (520u << 21); // 520 * 0.125 = 65.0°C
+            Assert(PawnIoHal.DecodeAmdSmnTempC(raw65, out t) && t == 65, "SMN 65°C 解码异常");
+            uint raw51Off = (800u << 21) | (1u << 19); // 100.0 - 49.0 = 51.0°C
+            Assert(PawnIoHal.DecodeAmdSmnTempC(raw51Off, out t) && t == 51, "SMN bit19 -49°C 偏移解码异常");
+            Assert(!PawnIoHal.DecodeAmdSmnTempC(0u, out t) && !PawnIoHal.DecodeAmdSmnTempC(0xFFFFFFFFu, out t), "SMN 非法寄存器值应拦截");
+
+            // 2. 4 秒电源防抖：瞬态恢复原态必须忽略，持续变更才提交
+            Assert(!HardwareCoordinator.ShouldCommitPowerChange(true, true), "瞬态闪断恢复 AC 必须被防抖忽略");
+            Assert(!HardwareCoordinator.ShouldCommitPowerChange(false, false), "电池状态未变更必须忽略");
+            Assert(HardwareCoordinator.ShouldCommitPowerChange(true, false) && HardwareCoordinator.ShouldCommitPowerChange(false, true), "稳定电源切换应允许提交");
+
+            // 3. 离电刷新率优选 60Hz 而非 59Hz，且默认配置不主动切换刷新率 + 开启外接屏保护
+            List<int> rates = new List<int> { 59, 60, 144, 300 };
+            Assert(SystemTelemetryClient.PickPreferredLowRefreshRateHz(rates) == 60, "有 60Hz 时应优先选 60Hz 而非 59Hz");
+            AppConfig defCfg = new AppConfig();
+            Assert(!defCfg.Automation.BatteryAuto60Hz && !defCfg.Automation.AcAutoMaxHz, "默认不应自动切换刷新率");
+            Assert(defCfg.Automation.SkipRefreshSwitchWithExternalMonitor, "默认必须开启外接显示器防黑屏保护");
+            Assert(defCfg.FindPreset("eco").TargetRefreshRateHz == 0, "内置静音预设默认不应强切屏幕刷新率");
         }
     }
 }

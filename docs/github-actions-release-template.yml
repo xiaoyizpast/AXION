@@ -1,0 +1,85 @@
+name: Build & Release OMEN 8F06 Hub
+
+on:
+  push:
+    branches:
+      - 'main'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version and release trigger
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } elseif ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "v1.0.0" }
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v1.0.0" }
+          $cleanVer = $tag.TrimStart('v')
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$cleanVer" >> $env:GITHUB_OUTPUT
+          Write-Host "Building OMEN 8F06 Hub $tag ($cleanVer)"
+
+      - name: Build Omen8F06Hub.exe (zero-dependency .NET 4.8 csc)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Run 12-point built-in safety & UI selftest
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath '.\Omen8F06Hub.exe' -ArgumentList '--selftest' -Wait -PassThru
+          Get-Content .\selftest_report.txt
+          if ($p.ExitCode -ne 0) { throw "Selftest failed with exit code $($p.ExitCode)" }
+
+      - name: Build Windows Setup Installer & Portable ZIP
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1 -Version "${{ steps.ver.outputs.version }}"
+          $setup = Get-Item ".\dist\Omen8F06Hub-Setup-v${{ steps.ver.outputs.version }}-x64.exe"
+          $v = Start-Process -FilePath $setup.FullName -ArgumentList '--verify-payload' -Wait -PassThru
+          if ($v.ExitCode -ne 0) { throw "Installer payload verification failed: $($v.ExitCode)" }
+          Get-Content .\dist\SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: OMEN 8F06 Hub ${{ steps.ver.outputs.tag }}
+          draft: false
+          prerelease: false
+          body: |
+            ## OMEN 8F06 Hub ${{ steps.ver.outputs.tag }}
+
+            专为 **HP HyperX OMEN 16-ap1xxx（主板 `8F06` / 平台 `Khalilah` / Ryzen 9 9955HX + RTX 5060 Laptop）** 定制的开源第三方性能控制台（原生 Windows 11 Fluent UI，零闭源 HP DLL、零外部 NuGet 依赖）。
+
+            ### ⚠️ 重要声明
+            - **非官方开源软件**：与 HP / HyperX / OMEN / AMD / NVIDIA 无官方关联，按 MIT 协议按现状提供，风险自担（详见仓库内 [DISCLAIMER.md](DISCLAIMER.md)）。
+            - **仅针对 8F06 主板实机验证**：请勿在未核对 ACPI/EC 映射的其他机型上强行写入硬件。
+            - **建议处理原版 OGH**：同时运行 `OmenCommandCenterBackground` 会抢写风扇、功耗与键盘背光；安装包已附带交互式清理脚本 `scripts/OGH-Cleanup-Tool.ps1`，详细步骤见 [原版 OGH 停用与卸载指南](docs/OGH_REMOVAL_GUIDE.md)。
+
+            ### 📦 下载说明
+            - **`Omen8F06Hub-Setup-v${{ steps.ver.outputs.version }}-x64.exe`**（推荐）：原生 Windows 11 单文件图形安装程序，支持控制面板标准卸载、桌面/开始菜单管理员快捷方式与可选免 UAC 开机自启。
+            - **`Omen8F06Hub-v${{ steps.ver.outputs.version }}-Portable-x64.zip`**：绿色便携压缩包，解压后双击管理员快捷方式/批处理运行。
+            - **`SHA256SUMS.txt`**：所有发布文件的 SHA-256 校验值。
+
+            ### ✅ 自动化验收
+            - 全部 `12/12` 项安全护栏与算法/UI 烟雾自检已在 GitHub Actions (`windows-latest`) 中自动通过。
+          files: |
+            dist/Omen8F06Hub-Setup-v${{ steps.ver.outputs.version }}-x64.exe
+            dist/Omen8F06Hub-v${{ steps.ver.outputs.version }}-Portable-x64.zip
+            dist/SHA256SUMS.txt

@@ -155,7 +155,7 @@ namespace Omen8F06Hub.Services
             AppLogger.Audit("AUTO", string.Format("游戏进程 [{0}] 已退出，自动还原日常模式 -> {1}", oldGame, restorePreset));
             if (!string.IsNullOrEmpty(restorePreset))
                 coord.ApplyPreset(restorePreset, "游戏结束 · 已自动还原");
-            if (restoreHz > 0 && !coord.IsSimulationMode)
+            if (restoreHz > 0 && !coord.IsSimulationMode && !ShouldSkipRefreshSwitchForExternalMonitor(coord))
                 SystemTelemetryClient.SetRefreshRateHz(restoreHz);
             if (coord.Config.WinLockEnabled != restoreWinLock)
                 coord.SetWinKeyLock(restoreWinLock);
@@ -163,18 +163,30 @@ namespace Omen8F06Hub.Services
                 coord.SetOverlayEnabled(restoreOverlay);
         }
 
+        public static bool ShouldSkipRefreshSwitchForExternalMonitor(HardwareCoordinator coord)
+        {
+            if (coord != null && coord.Config != null && coord.Config.Automation != null
+                && coord.Config.Automation.SkipRefreshSwitchWithExternalMonitor
+                && SystemTelemetryClient.GetConnectedDisplayCount() > 1)
+            {
+                AppLogger.Info("DISPLAY", "检测到外接显示器（多屏模式），已自动跳过自动切换刷新率以防黑屏重握");
+                return true;
+            }
+            return false;
+        }
+
         public static void TrySwitchHighestRefreshRate(HardwareCoordinator coord)
         {
-            if (coord.IsSimulationMode) return;
+            if (coord.IsSimulationMode || ShouldSkipRefreshSwitchForExternalMonitor(coord)) return;
             List<int> rates = SystemTelemetryClient.GetSupportedRefreshRatesHz();
             if (rates.Count > 0) SystemTelemetryClient.SetRefreshRateHz(rates[rates.Count - 1]);
         }
 
         public static void TrySwitchLowestRefreshRate(HardwareCoordinator coord)
         {
-            if (coord.IsSimulationMode) return;
+            if (coord.IsSimulationMode || ShouldSkipRefreshSwitchForExternalMonitor(coord)) return;
             List<int> rates = SystemTelemetryClient.GetSupportedRefreshRatesHz();
-            if (rates.Count > 0) SystemTelemetryClient.SetRefreshRateHz(rates[0]);
+            if (rates.Count > 0) SystemTelemetryClient.SetRefreshRateHz(SystemTelemetryClient.PickPreferredLowRefreshRateHz(rates));
         }
 
         private static string FindRunningGameProcess(List<string> watchList)

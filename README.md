@@ -61,7 +61,7 @@ powershell -ExecutionPolicy Bypass -File .\build-installer.ps1
 ### 运行环境要求
 - Windows 10 / 11 64 位（推荐 Windows 11 22H2+ 以获得原生 Mica 材质与圆角）
 - 管理员权限（用于实机硬件控制；普通权限自动进入零写入模拟模式）
-- 已安装签名内核驱动 [PawnIO](https://pawnio.eu/)（用于 9955HX EC / CPPC MSR / SMU 降压；无 PawnIO 时 WMI 功耗/风扇/灯效/NVML 显卡控制仍可独立工作）
+- 已安装签名内核驱动 [PawnIO](https://pawnio.eu/)（用于 9955HX AMD SMN 温度 / CPPC MSR / SMU 降压；**彻底零裸 EC `0x62/0x66` 端口轮询，杜绝 `ACPI ID=13/15` 冲突**；无 PawnIO 时 WMI 功耗/风扇/灯效/NVML 显卡控制仍可独立工作）
 
 ---
 
@@ -129,7 +129,7 @@ Get-ScheduledTask | Where-Object { $_.TaskName -match '^Omen(InstallMonitor|Over
 | **硬件白名单红线** | MSR 写入硬编码仅放行 `0xC00102B3`，永不触碰 Zen 5 禁区 `0xC0010064` 与 `AMD_ACPI` 持久化写入 |
 | **高温强制熔断** | 无论处于何种手动低速档，只要 **CPU ≥ 95°C 或 GPU ≥ 87°C** 立即强制拉升双扇至 `5000 / 5200 RPM` 并弹红警 |
 | **防风暴通道熔断** | 6 大硬件通道独立计数，连续失败 3 次自动退避冷却 (`15s → 30s → 60s`) |
-| **跨进程互斥锁** | SMU 访问持有 `Global\Access_PCI`，EC 访问持有 `Global\Access_EC`，安全共存于 HWiNFO64 等监控工具 |
+| **跨进程互斥与零 EC 抢占** | 彻底禁用裸 EC 端口 (`0x62/0x66`) 轮询（CPU 温度走 AMD SMN `0x00059800` + `Global\Access_PCI` 互斥锁，其余遥测走 `ACPI.sys` 串行 WMI 且节流降频；动效逐帧纯走非阻塞 `LM03`；电源插拔内置 4 秒防抖 + 外接显示器防黑屏保护） |
 | **CO 崩溃防翻车看门狗** | `co_watchdog.json` 记录易失性降压挂起态，异常蓝屏重启后自动跳过开机降压并弹出提示 |
 | **优雅退场安全兜底** | 正常退出、系统关机或未捕获异常时自动停除尘、释放手动风扇锁交回 BIOS 自动温控、解除 WinLock、释放全部驱动句柄 |
 
