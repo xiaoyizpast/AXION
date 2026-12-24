@@ -7,13 +7,13 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.Tests;
-using Omen8F06Hub.UI;
-using Omen8F06Hub.UI.Windows;
+using AXION.Models;
+using AXION.Services;
+using AXION.Tests;
+using AXION.UI;
+using AXION.UI.Windows;
 
-namespace Omen8F06Hub
+namespace AXION
 {
     internal static class Program
     {
@@ -37,10 +37,46 @@ namespace Omen8F06Hub
         private static OsdBannerWindow _osdWindow;
         private static Application _app;
 
+        private static int RequestAdministratorSession(bool tray)
+        {
+            try
+            {
+                var request = new System.Diagnostics.ProcessStartInfo(
+                    System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName)
+                {
+                    WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory,
+                    UseShellExecute=true, Verb="runas",
+                    Arguments="--wait-single-instance --unlock-live"+(tray?" --tray":"")
+                };
+                using (var started=System.Diagnostics.Process.Start(request)) return started==null ? 2 : 0;
+            }
+            catch(System.ComponentModel.Win32Exception ex)
+            {
+                AppLogger.Warn("CORE","未获得实机权限，已取消启动",ex.Message);
+                return 2;
+            }
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
+            try { return Run(args); }
+            catch (UnauthorizedAccessException)
+            {
+                if (Array.IndexOf(args,"--tray")<0)
+                    MessageBox.Show("无法访问当前会话。若 AXION 已以管理员身份运行，请从托盘打开。","AXION",
+                        MessageBoxButton.OK,MessageBoxImage.Information);
+                return 3;
+            }
+        }
+
+        private static int Run(string[] args)
+        {
+            if (args.Length > 0 && (args[0] == "--guard" || args[0] == "--guard-test"))
+                return ThermalWatchdog.Run(args);
+            if (args.Length>0 && args[0].StartsWith("--guard",StringComparison.OrdinalIgnoreCase)) return 10;
             bool runSelfTest = false;
+            bool rememberSim = false;
             bool forceSim = false;
             bool unlockLive = false;
             bool startInTray = false;
@@ -53,6 +89,7 @@ namespace Omen8F06Hub
                 if (a == "--selftest") runSelfTest = true;
                 else if (a == "--sim" || a == "--simulation") forceSim = true;
                 else if (a == "--unlock-live" || a == "--live") unlockLive = true;
+                else if (a == "--remember-sim") { rememberSim=true; forceSim=true; }
                 else if (a == "--tray") startInTray = true;
                 else if (a == "--wait-single-instance") waitSingleInstance = true;
                 else if (a == "--capture-preview" && i + 1 < args.Length)
@@ -63,7 +100,7 @@ namespace Omen8F06Hub
                 }
             }
 
-            AppLogger.Initialize();
+            if (!runSelfTest && string.IsNullOrEmpty(captureDir)) AppLogger.Initialize();
 
             // 1. CLI 自动化自检模式 (--selftest)
             if (runSelfTest)
@@ -74,7 +111,7 @@ namespace Omen8F06Hub
                 bool ok = SelfTestRunner.RunAllInProcess(out report);
                 string uiNote;
                 bool uiOk = RunHeadlessUiSmokeTest(out uiNote);
-                string fullReport = report + "  [" + (uiOk ? "PASS" : "FAIL") + "] 12. WPF 主窗口、8 大页面与 3 大浮层实例化/渲染烟雾测试 — " + uiNote + Environment.NewLine;
+                string fullReport = report + "  [" + (uiOk ? "PASS" : "FAIL") + "] UI. WPF 主窗口、8 大页面与 3 大浮层实例化/渲染烟雾测试 — " + uiNote + Environment.NewLine;
 
                 try
                 {
@@ -93,8 +130,18 @@ namespace Omen8F06Hub
                 return RunCapturePreviewMode(captureDir);
             }
 
+            var legacy = System.Diagnostics.Process.GetProcessesByName("Omen8F06Hub");
+            foreach (var process in legacy) process.Dispose();
+            if (legacy.Length != 0)
+            {
+                if (!startInTray)
+                    MessageBox.Show("旧版 OMEN 8F06 Hub 仍在运行。请先从托盘退出旧版，再启动 AXION。","AXION",MessageBoxButton.OK,MessageBoxImage.Information);
+                return 3;
+            }
+
             // 3. 常规桌面模式：单实例互斥保护（提权交接时等待旧实例退出；重复启动则直接唤醒已运行主窗口！）
             bool createdNew;
+            // Do not allow a legacy controller and AXION to drive the same embedded controller.
             using (Mutex singleInst = new Mutex(false, @"Local\Omen8F06Hub_SingleInstance", out createdNew))
             {
                 bool acquired = false;
@@ -110,7 +157,7 @@ namespace Omen8F06Hub
                 if (!acquired)
                 {
                     // 直接广播唤醒已在托盘中运行的旧实例窗口，不弹阻塞报错框
-                    uint msg = RegisterWindowMessage("OMEN8F06HUB_ACTIVATE_WINDOW");
+                    uint msg = RegisterWindowMessage("AXION_ACTIVATE_WINDOW");
                     if (msg != 0) PostMessage(HWND_BROADCAST, msg, IntPtr.Zero, IntPtr.Zero);
                     return 0;
                 }
@@ -125,16 +172,37 @@ namespace Omen8F06Hub
                 try
                 {
                     AppConfig cfg = ConfigStore.Load();
-                    if (unlockLive && cfg.ForceSimulationMode)
+                    if (!forceSim && (unlockLive || !cfg.ForceSimulationMode) && !HardwareCoordinator.CheckIsAdministrator())
                     {
-                        cfg.ForceSimulationMode = false;
+                        var env = new AXION.Hardware.SystemTelemetryClient().ReadEnvironmentConflicts();
+                        if (HardwareCoordinator.IsSupportedBoard(env.BoardProduct))
+                            return RequestAdministratorSession(startInTray);
+                    }
+                    if (rememberSim || (unlockLive && !forceSim && cfg.ForceSimulationMode && HardwareCoordinator.CheckIsAdministrator()))
+                    {
+                        cfg.ForceSimulationMode = rememberSim;
                         string saveErr;
                         ConfigStore.Save(cfg, out saveErr);
                     }
-                    _coordinator = new HardwareCoordinator(cfg, forceSim);
+                    _coordinator = new HardwareCoordinator(cfg, forceSim, false, true);
+                    if (unlockLive && !forceSim && _coordinator.IsSimulationMode)
+                        throw new InvalidOperationException("未确认 8F06 主板或缺少管理员权限，未接管硬件。");
+                    _coordinator.SessionAborted += delegate(string reason)
+                    {
+                        var app=_app;
+                        if (app!=null && !app.Dispatcher.HasShutdownStarted)
+                            app.Dispatcher.BeginInvoke(new Action(delegate
+                            {
+                                SafeCleanup();
+                                MessageBox.Show(reason + "\n请检查散热状态与系统日志，确认后再重新启动。","AXION · 温控中止",
+                                    MessageBoxButton.OK,MessageBoxImage.Warning);
+                                app.Shutdown(6);
+                            }));
+                    };
                     _coordinator.Initialize();
 
                     _app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    _coordinator.UiDispatcher = _app.Dispatcher;
                     _app.DispatcherUnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e)
                     {
                         AppLogger.Error("UI_CRASH", "WPF 调度器异常", e.Exception != null ? e.Exception.ToString() : "");
@@ -199,8 +267,14 @@ namespace Omen8F06Hub
                         _mainWindow.Show();
                     }
 
-                    _app.Run();
-                    return 0;
+                    return _app.Run();
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("START","启动失败",ex.Message);
+                    SafeCleanup();
+                    MessageBox.Show(ex.Message,"AXION · 未能启动",MessageBoxButton.OK,MessageBoxImage.Error);
+                    return 5;
                 }
                 finally
                 {
@@ -241,8 +315,8 @@ namespace Omen8F06Hub
             note = "";
             try
             {
-                AppConfig cfg = new AppConfig { ForceSimulationMode = true };
-                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true))
+                AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true, true))
                 {
                     coord.Initialize();
                     // 积累几帧历史数据
@@ -266,7 +340,27 @@ namespace Omen8F06Hub
                     ovl.Close();
                     osd.Close();
                     win.AllowRealCloseAndExit();
-                    note = "8 个功能页面与 3 大浮层（托盘快卡/监控浮窗/OSD）全部实例化渲染正常";
+                    using (var simple=new HardwareCoordinator(new AppConfig(),true,true))
+                    {
+                        simple.Initialize();
+                        var standard=new MainWindow(simple,delegate{});
+                        var quick=new TrayPopupWindow(simple,delegate{});
+                        quick.RefreshNow(); quick.Close();
+                        standard.Measure(new Size(860,570));
+                        standard.Arrange(new Rect(0,0,860,570));
+                        foreach(var key in new[]{"dash","light","diag"}) { standard.SwitchPage(key); standard.UpdateLayout(); }
+                        var consent=new AdvancedConsentDialog(null);
+                        if (consent.Enable.IsEnabled) throw new Exception("默认不应允许直接解锁");
+                        consent.Terms.IsChecked=true;
+                        if (consent.Enable.IsEnabled) throw new Exception("只同意条款不能解锁");
+                        consent.Warning.IsChecked=true;
+                        if (!consent.Enable.IsEnabled) throw new Exception("警告和免责协议未能加载");
+                        consent.Terms.IsChecked=false;
+                        if (consent.Enable.IsEnabled) throw new Exception("取消勾选必须重新锁定");
+                        consent.Close();
+                        standard.AllowRealCloseAndExit();
+                    }
+                    note = "普通模式 3 页、双确认弹窗、高级模式 8 个功能页面与 3 大浮层（托盘快卡/监控浮窗/OSD）全部实例化渲染正常";
                     return true;
                 }
             }
@@ -282,17 +376,20 @@ namespace Omen8F06Hub
             try
             {
                 if (!Directory.Exists(outDir)) Directory.CreateDirectory(outDir);
-                AppConfig cfg = new AppConfig { ForceSimulationMode = true };
-                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true))
+                AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true, true))
                 {
                     coord.Initialize();
-                    coord.ApplyPreset("unleashed");
-                    for (int i = 0; i < 32; i++) coord.PollTelemetryTick();
+                    coord.ApplyPreset("balanced");
+                    for (int i = 0; i < 60; i++) coord.PollTelemetryTick();
 
                     Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                     MainWindow win = new MainWindow(coord, delegate { });
                     win.SetOpaqueFallbackForCapture();
                     win.ShowInTaskbar = false;
+                    win.WindowStartupLocation = WindowStartupLocation.Manual;
+                    win.ShowActivated = false;
+                    win.Width = 1240; win.Height = 800;
                     win.Left = -3000;
                     win.Top = -3000;
                     win.Show();
@@ -302,7 +399,7 @@ namespace Omen8F06Hub
                     {
                         win.SwitchPage(keys[i]);
                         DoEvents();
-                        Thread.Sleep(280); // 等待页面切换与仪表盘动效到位
+                        Thread.Sleep(i == 0 ? 1130 : 410); // 等待页面切换与仪表盘动效到位
                         DoEvents();
 
                         FrameworkElement fe = win.Content as FrameworkElement;
@@ -319,15 +416,51 @@ namespace Omen8F06Hub
                     }
 
                     win.AllowRealCloseAndExit();
+                    using (var simple=new HardwareCoordinator(new AppConfig(),true,true))
+                    {
+                        simple.Initialize();
+                        for (int i=0;i<60;i++) simple.PollTelemetryTick();
+                        var standard=new MainWindow(simple,delegate{});
+                        standard.SetOpaqueFallbackForCapture();
+                        standard.ShowInTaskbar=false;
+                        standard.WindowStartupLocation=WindowStartupLocation.Manual;
+                        standard.ShowActivated=false;
+                        standard.Width=1240; standard.Height=800;
+                        standard.Left=-4600; standard.Top=-3600; standard.Show();
+                        foreach (string page in new[]{"dash","diag","light","small"})
+                        {
+                            if (page=="small") { standard.Width=860; standard.Height=570; simple.ToggleMaxCoolFan(); simple.PollTelemetryTick(); }
+                            standard.SwitchPage(page=="small"?"dash":page);
+                            SavePreview((FrameworkElement)standard.Content,Path.Combine(outDir,"standard_"+page+".png"),
+                                page=="dash"||page=="small"?1100:510);
+                        }
+                        var consent=new AdvancedConsentDialog(standard) { ShowInTaskbar=false, ShowActivated=false,
+                            WindowStartupLocation=WindowStartupLocation.Manual, Left=-4600, Top=-3600 };
+                        consent.Show();
+                        SavePreview((FrameworkElement)consent.Content,Path.Combine(outDir,"standard_warning.png"),250);
+                        consent.Close();
+                        standard.AllowRealCloseAndExit();
+                    }
                     app.Shutdown(0);
                     return 0;
                 }
             }
             catch (Exception ex)
             {
+                Console.Error.WriteLine(ex);
                 AppLogger.Error("PREVIEW", "渲染预览图失败", ex.ToString());
                 return 1;
             }
+        }
+
+        private static void SavePreview(FrameworkElement element,string file,int delay)
+        {
+            DoEvents(); Thread.Sleep(delay); DoEvents(); element.UpdateLayout();
+            var frame=new RenderTargetBitmap((int)element.ActualWidth,(int)element.ActualHeight,96,96,PixelFormats.Pbgra32);
+            frame.Render(element);
+            var encoder=new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(frame));
+            using(var output=File.Create(file)) encoder.Save(output);
         }
 
         private static void DoEvents()

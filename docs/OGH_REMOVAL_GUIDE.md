@@ -1,7 +1,7 @@
 # 原版 OMEN Gaming Hub (OGH) 停用、卸载与恢复指南
 
 > **为什么必须处理原版 OGH？**
-> 官方 `OmenCommandCenterBackground.exe` 会在后台周期性覆写 EC 功耗墙、风扇档位与键盘 4 区背光，并且常驻占用 80–200 MB 内存。若同时运行原版 OGH 与 **OMEN 8F06 Hub**，两者会互相抢写硬件寄存器，导致风扇转速跳变、功耗墙被重置或键盘灯效恢复原状。
+> 官方 `OmenCommandCenterBackground.exe` 会在后台周期性覆写 EC 功耗墙、风扇档位与键盘 4 区背光，并且常驻占用 80–200 MB 内存。若同时运行原版 OGH 与 **AXION**，两者会互相抢写硬件寄存器，导致风扇转速跳变、功耗墙被重置或键盘灯效恢复原状。
 
 本项目附带开源交互式工具 [scripts/OGH-Cleanup-Tool.ps1](../scripts/OGH-Cleanup-Tool.ps1)（支持菜单三选一：**温和停用 / 彻底卸载 / 一键恢复**），以下亦提供完整手动命令供随时查阅。
 
@@ -10,7 +10,7 @@
 ## ⛔ 严禁误删的底层组件（必读！）
 
 清理原版 OGH 时，**请务必保留以下底层驱动与系统服务，切勿删除**：
-1. **`PawnIO` 驱动**：OMEN 8F06 Hub 读取 9955HX SMN 温度、写入 AMD CPPC (`MSR 0xC00102B3`) 与 SMU Curve Optimizer 降压所必需的签名内核驱动。
+1. **`PawnIO` 驱动**：AXION 读取 9955HX SMN 温度、写入 AMD CPPC (`MSR 0xC00102B3`) 与 SMU Curve Optimizer 降压所必需的签名内核驱动。
 2. **`WmiAcpi` / HP BIOS WMI ACPI 设备**：系统自带的 ACPI WMI 桥接驱动（`hpqBIntM` / `hpqBEvnt` 通道底层基础，不依赖 OGH 应用本身）。
 3. **NVIDIA 显卡驱动 (`nvml.dll`)**：RTX 5060 实时遥测、频率偏移与锁频必需。
 4. **`HPAppHelperCap` / `HPSysInfoCap` / `HPDiagsCap`**：HP 系统诊断与硬件支持服务，保留即可，不会与本控制台冲突。
@@ -44,7 +44,7 @@ Get-ScheduledTask -ErrorAction SilentlyContinue |
 
 ## 方案 B：彻底干净卸载原版 OGH（推荐长期主力使用本控制台）
 
-在确认 OMEN 8F06 Hub 各功能均满足日常需求后，可执行完整清理（实机已核验 `8F06` 当前精确包名为 `AD2F1837.OMENCommandCenter`）：
+在确认 AXION 各功能均满足日常需求后，可执行完整清理（实机已核验 `8F06` 当前精确包名为 `AD2F1837.OMENCommandCenter`）：
 
 ### 第 1 步：卸载 UWP 应用主体（商店版）
 以**管理员身份**打开 PowerShell 执行：
@@ -89,7 +89,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\ProgramData\Hewlet
 ```
 
 ### 第 4 步：防止 Windows 动态光效 (WDL) 抢占键盘灯光
-打开 **Windows 设置 → 个性化 → 动态光效**，关闭 **「在我的设备上使用动态光效」**，即可让 OMEN 8F06 Hub 独占控制 4 区静态与 9 种实时动效。
+打开 **Windows 设置 → 个性化 → 动态光效**，关闭 **「在我的设备上使用动态光效」**，即可让 AXION 独占控制 4 区静态与 9 种实时动效。
 
 ---
 
@@ -108,4 +108,4 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\ProgramData\Hewlet
 
 ## 一键交互式清理脚本（内置于安装包中）
 
-安装 OMEN 8F06 Hub 后，在安装目录的 `scripts\OGH-Cleanup-Tool.ps1` 中已附带图形化确认/菜单式清理脚本，右键「使用 PowerShell 运行」（需管理员权限）即可按提示安全执行方案 A / B / C。
+安装 AXION 后，在安装目录的 `scripts\OGH-Cleanup-Tool.ps1` 中已附带图形化确认/菜单式清理脚本，右键「使用 PowerShell 运行」（需管理员权限）即可按提示安全执行方案 A / B / C。

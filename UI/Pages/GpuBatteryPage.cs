@@ -2,12 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Theme;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
     /// <summary>
     /// 1:1 Windows 11 双列设置卡片风格的显卡调校、BIOS MUX 与电池养护页（对照 Preview/Perf-Full.png）。
@@ -45,8 +45,7 @@ namespace Omen8F06Hub.UI.Pages
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
             PresetProfile p = _coord.Config.GetActivePreset();
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
-            root.Children.Add(UiFactory.CreatePageHeader("显卡与电池"));
+            StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // ─── Section 1: GPU 控制 ────────────────────────────────────
             root.Children.Add(UiFactory.CreateSectionHeader("\uE7F4", "RTX 5060 GPU 与显示控制"));
@@ -59,7 +58,7 @@ namespace Omen8F06Hub.UI.Pages
             _ctgpToggle = UiFactory.CreateToggle("", p.GpuCtgp);
             _ppabToggle = UiFactory.CreateToggle("", p.GpuPpab);
             Border bCtgp = UiFactory.CreateSettingRowCard("\uE945", "CTGP 功耗解锁 (+20W)", "需 L7 / L8 模式生效", _ctgpToggle, new Thickness(0, 0, 6, 10));
-            Border bPpab = UiFactory.CreateSettingRowCard("\uEC4A", "PPAB / Dynamic Boost (+15W)", "满血 TGP 上限 115 W", _ppabToggle, new Thickness(6, 0, 0, 10));
+            Border bPpab = UiFactory.CreateSettingRowCard("\uEC4A", "PPAB / Dynamic Boost (+15W)", "TGP 上限 115 W", _ppabToggle, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(bCtgp, 0); Grid.SetColumn(bPpab, 1);
             r1.Children.Add(bCtgp); r1.Children.Add(bPpab);
             root.Children.Add(r1);
@@ -73,8 +72,8 @@ namespace Omen8F06Hub.UI.Pages
             _coreSlider.ValueChanged += delegate { _coreText.Text = FormatMhz((int)_coreSlider.Value); };
             _memSlider.ValueChanged += delegate { _memText.Text = FormatMhz((int)_memSlider.Value); };
 
-            Border bCore = MakeSliderCard("GPU 核心频率偏移", "官方推荐 +150 MHz · 硬范围 -200..+200", _coreSlider, _coreText, new Thickness(0, 0, 6, 10));
-            Border bMem = MakeSliderCard("GPU 显存频率偏移", "官方推荐 +200 MHz · 硬范围 -200..+400", _memSlider, _memText, new Thickness(6, 0, 0, 10));
+            Border bCore = MakeSliderCard("GPU 核心频率偏移", "调整范围 −200 至 +200 MHz", _coreSlider, _coreText, new Thickness(0, 0, 6, 10));
+            Border bMem = MakeSliderCard("GPU 显存频率偏移", "调整范围 −200 至 +400 MHz", _memSlider, _memText, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(bCore, 0); Grid.SetColumn(bMem, 1);
             r2.Children.Add(bCore); r2.Children.Add(bMem);
             root.Children.Add(r2);
@@ -87,7 +86,7 @@ namespace Omen8F06Hub.UI.Pages
                 Notify(_coord.ApplyGpuSettings(_ctgpToggle.IsChecked == true, _ppabToggle.IsChecked == true, 0, 0));
             });
             bZero.Margin = new Thickness(0, 0, 8, 0);
-            Button bOff = UiFactory.CreateSecondaryButton("官方 +150/+200", delegate
+            Button bOff = UiFactory.CreateSecondaryButton("预设 +150/+200", delegate
             {
                 _ctgpToggle.IsChecked = true; _ppabToggle.IsChecked = true;
                 _coreSlider.Value = 150; _memSlider.Value = 200;
@@ -98,8 +97,8 @@ namespace Omen8F06Hub.UI.Pages
                 Notify(_coord.ApplyGpuSettings(_ctgpToggle.IsChecked == true, _ppabToggle.IsChecked == true, (int)_coreSlider.Value, (int)_memSlider.Value));
             });
             ocBtns.Children.Add(bZero); ocBtns.Children.Add(bOff); ocBtns.Children.Add(bApply);
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uE73E", "下发 GPU 功耗与频率偏移 (GM22 + NVML v12)",
-                "原生 nvml.dll 零开销读写，严格钳位至 8F06 官方安全区间", ocBtns));
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uE73E", "显卡功耗与频率",
+                "调整频率可能影响稳定性。归零后点击应用可恢复默认偏移。", ocBtns));
 
             // Row 3: 图形模式 (MUX) | 屏幕刷新率
             Grid r3 = MakeTwoCol();
@@ -112,8 +111,8 @@ namespace Omen8F06Hub.UI.Pages
             muxRight.Children.Add(_muxCombo);
             muxRight.Children.Add(UiFactory.CreateDangerButton("写入", OnApplyMux));
             StackPanel muxCardInner = new StackPanel();
-            muxCardInner.Children.Add(UiFactory.CreateCardHeader("\uE7F4", "BIOS 图形模式 (0x52)", muxRight));
-            _muxLiveText = new TextBlock { Text = "当前：独显直连 · 8F06 无 DDS 热切，切换需重启电脑", FontSize = 11.5, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap };
+            muxCardInner.Children.Add(UiFactory.CreateCardHeader("\uE7F4", "显卡模式", muxRight));
+            _muxLiveText = new TextBlock { Text = "当前：独显直连 · 8F06 无 DDS 热切，切换需重启电脑", FontSize = 12, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap };
             muxCardInner.Children.Add(_muxLiveText);
             Border bMux = UiFactory.CreateCard(muxCardInner, new Thickness(0, 0, 6, 10), new Thickness(16, 13, 16, 13));
 
@@ -129,9 +128,9 @@ namespace Omen8F06Hub.UI.Pages
             {
                 if (_suppressRefreshEvent) return;
                 ComboBoxItem it = _refreshCombo.SelectedItem as ComboBoxItem;
-                if (it != null) Notify(SystemTelemetryClient.SetRefreshRateHz((int)it.Tag));
+                if (it != null) Notify(_coord.IsSimulationMode ? HardwareOpResult.Ok("[模拟] 保留当前屏幕刷新率",true) : SystemTelemetryClient.SetRefreshRateHz((int)it.Tag));
             };
-            Border bHz = UiFactory.CreateSettingRowCard("\uE7F4", "屏幕刷新率", "切换当前分辨率原生刷新率 (DEVMODE)", _refreshCombo, new Thickness(6, 0, 0, 10));
+            Border bHz = UiFactory.CreateSettingRowCard("\uE7F4", "屏幕刷新率", "当前分辨率支持的刷新率", _refreshCombo, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(bMux, 0); Grid.SetColumn(bHz, 1);
             r3.Children.Add(bMux); r3.Children.Add(bHz);
             root.Children.Add(r3);
@@ -181,15 +180,16 @@ namespace Omen8F06Hub.UI.Pages
                 string[] parts = txt.Split('x');
                 int w, h;
                 if (parts.Length == 2 && int.TryParse(parts[0].Trim(), out w) && int.TryParse(parts[1].Trim(), out h))
-                    Notify(SystemTelemetryClient.SetResolution(w, h));
+                    Notify(_coord.IsSimulationMode ? HardwareOpResult.Ok("[模拟] 保留当前分辨率",true) : SystemTelemetryClient.SetResolution(w, h));
             };
             Border bRes = UiFactory.CreateSettingRowCard("\uE7F4", "屏幕分辨率", "一键切换显示器支持的原生分辨率", _resCombo, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(bClk, 0); Grid.SetColumn(bRes, 1);
             r4.Children.Add(bClk); r4.Children.Add(bRes);
             root.Children.Add(r4);
+            _refreshCombo.IsEnabled = _resCombo.IsEnabled = !_coord.IsSimulationMode;
 
             // ─── Section 2: 电池健康与养护 ──────────────────────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE83F", "电池健康与养护 (Battery Health Manager)"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE83F", "电池健康与养护"));
 
             StackPanel batBtns = new StackPanel { Orientation = Orientation.Horizontal };
             Button bOn = UiFactory.CreatePrimaryButton("开启养护 (~80%)", delegate { ConfirmBhm(true); });
@@ -199,9 +199,9 @@ namespace Omen8F06Hub.UI.Pages
             batBtns.Children.Add(bOffBhm);
 
             StackPanel batInner = new StackPanel();
-            batInner.Children.Add(UiFactory.CreateCardHeader("\uE83F", "Battery Health Manager（免密实时翻转 EC 0x51.1 EBHM）", batBtns));
+            batInner.Children.Add(UiFactory.CreateCardHeader("\uE83F", "电池充电上限", batBtns));
             _batHealthText = new TextBlock { Text = "当前状态：--", FontSize = 12.5, Foreground = UiFactory.TextPrimary, Margin = new Thickness(0, 0, 0, 4) };
-            _batDetailText = new TextBlock { Text = "容量与 Adaptive Battery Extender 状态：--", FontSize = 11.5, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap };
+            _batDetailText = new TextBlock { Text = "容量与 Adaptive Battery Extender 状态：--", FontSize = 12, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap };
             batInner.Children.Add(_batHealthText);
             batInner.Children.Add(_batDetailText);
             root.Children.Add(UiFactory.CreateCard(batInner));
@@ -270,6 +270,8 @@ namespace Omen8F06Hub.UI.Pages
                 s.BatteryPercent, s.PowerOnline ? (s.BatteryCharging ? "充电中" : "交流在线") : "电池供电",
                 s.BatteryFullCapMwh, s.BatteryDesignCapMwh, pct, s.AdaptiveBatteryStatus);
 
+            if (s.BatteryDesignCapMwh<=0 || s.BatteryFullCapMwh<=0)
+                _batDetailText.Text = "电池容量暂不可用";
             _suppressRefreshEvent = true;
             try
             {
@@ -306,7 +308,7 @@ namespace Omen8F06Hub.UI.Pages
             hd.Children.Add(val);
             StackPanel left = new StackPanel();
             left.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = UiFactory.TextPrimary });
-            left.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 2, 0, 0) });
+            left.Children.Add(new TextBlock { Text = sub, FontSize = 12, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 2, 0, 0) });
             hd.Children.Add(left);
             sp.Children.Add(hd);
             sp.Children.Add(sl);

@@ -1,10 +1,10 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
+using AXION.Models;
+using AXION.Services;
 
-namespace Omen8F06Hub.Hardware
+namespace AXION.Hardware
 {
     public class NvmlGpuTelemetry
     {
@@ -52,23 +52,23 @@ namespace Omen8F06Hub.Hardware
             public int maxClockOffsetMHz;
         }
 
-        [DllImport(Dll)] private static extern int nvmlInit_v2();
-        [DllImport(Dll)] private static extern int nvmlShutdown();
-        [DllImport(Dll)] private static extern int nvmlDeviceGetCount_v2(out uint count);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetHandleByIndex_v2(uint idx, out IntPtr dev);
-        [DllImport(Dll, CharSet = CharSet.Ansi)] private static extern int nvmlDeviceGetName(IntPtr dev, StringBuilder name, uint len);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetTemperature(IntPtr dev, uint sensor, out uint temp);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetPowerUsage(IntPtr dev, out uint mw);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr dev, out uint mw);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementDefaultLimit(IntPtr dev, out uint mw);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementLimitConstraints(IntPtr dev, out uint minMw, out uint maxMw);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetClockInfo(IntPtr dev, uint clockType, out uint mhz);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetUtilizationRates(IntPtr dev, out NvmlUtilization util);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetPerformanceState(IntPtr dev, out uint pstate);
-        [DllImport(Dll)] private static extern int nvmlDeviceGetClockOffsets(IntPtr dev, ref NvmlClockOffset info);
-        [DllImport(Dll)] private static extern int nvmlDeviceSetClockOffsets(IntPtr dev, ref NvmlClockOffset info);
-        [DllImport(Dll)] private static extern int nvmlDeviceSetGpuLockedClocks(IntPtr dev, uint minGpuClockMHz, uint maxGpuClockMHz);
-        [DllImport(Dll)] private static extern int nvmlDeviceResetGpuLockedClocks(IntPtr dev);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlInit_v2();
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlShutdown();
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetCount_v2(out uint count);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetHandleByIndex_v2(uint idx, out IntPtr dev);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll, CharSet = CharSet.Ansi)] private static extern int nvmlDeviceGetName(IntPtr dev, StringBuilder name, uint len);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetTemperature(IntPtr dev, uint sensor, out uint temp);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetPowerUsage(IntPtr dev, out uint mw);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr dev, out uint mw);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementDefaultLimit(IntPtr dev, out uint mw);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementLimitConstraints(IntPtr dev, out uint minMw, out uint maxMw);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetClockInfo(IntPtr dev, uint clockType, out uint mhz);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetUtilizationRates(IntPtr dev, out NvmlUtilization util);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetPerformanceState(IntPtr dev, out uint pstate);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceGetClockOffsets(IntPtr dev, ref NvmlClockOffset info);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceSetClockOffsets(IntPtr dev, ref NvmlClockOffset info);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceSetGpuLockedClocks(IntPtr dev, uint minGpuClockMHz, uint maxGpuClockMHz);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [DllImport(Dll)] private static extern int nvmlDeviceResetGpuLockedClocks(IntPtr dev);
 
         private readonly object _lock = new object();
         private readonly ChannelCircuitBreaker _breaker = new ChannelCircuitBreaker("NVIDIA_NVML", 3);

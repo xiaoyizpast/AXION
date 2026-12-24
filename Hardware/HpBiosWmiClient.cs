@@ -1,10 +1,10 @@
 using System;
 using System.Management;
 using System.Threading;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
+using AXION.Models;
+using AXION.Services;
 
-namespace Omen8F06Hub.Hardware
+namespace AXION.Hardware
 {
     public class HpWmiPowerReadback
     {
@@ -23,11 +23,20 @@ namespace Omen8F06Hub.Hardware
         public byte Gpst { get; set; }
     }
 
+    internal interface ILightingDevice
+    {
+        HardwareOpResult SetLightingBrightness(int pct);
+        HardwareOpResult SetLightingOff(int protocolMode);
+        HardwareOpResult SetDojoStaticColors(byte[,] rgb, int brightness);
+        HardwareOpResult SetFourZoneStaticColors(byte[,] rgb, int brightness, int protocolMode);
+        bool WriteFourZoneFrameFast(byte[,] rgb, int brightness, int protocolMode, out bool busy);
+    }
+
     /// <summary>
     /// 串行化 HP BIOS WMI (root\wmi -> hpqBIntM) 客户端。
     /// 严格按 8F06 BIOS F.04 实测协议实现，内置睡眠断连自动重连与防风暴熔断器。
     /// </summary>
-    public class HpBiosWmiClient : IDisposable
+    public class HpBiosWmiClient : IDisposable, ILightingDevice
     {
         private static readonly byte[] Sign = new byte[] { 0x53, 0x45, 0x43, 0x55 }; // "SECU"
         private readonly object _lock = new object();
@@ -36,6 +45,8 @@ namespace Omen8F06Hub.Hardware
         private ManagementScope _scope;
         private ManagementObject _instance;
         private bool _available;
+        // A tripped watchdog permanently fences the old controller, including queued lighting frames.
+        internal Func<bool> SessionRevoked;
         private byte[] _cachedColorTable128;
         private string _lastInitError = "";
 
@@ -100,6 +111,11 @@ namespace Omen8F06Hub.Hardware
 
             lock (_lock)
             {
+                if (SessionRevoked != null && SessionRevoked())
+                {
+                    err = "守护已撤销当前硬件会话";
+                    return false;
+                }
                 if (_instance == null && !Initialize())
                 {
                     err = _lastInitError;
@@ -348,10 +364,11 @@ namespace Omen8F06Hub.Hardware
         public HardwareOpResult StopCleanCreekReverse()
         {
             byte[] outB; uint rc; string err;
-            InvokeRaw(HardwareConstants.WmiCmdGaming, 0x2E, new byte[] { HardwareConstants.CleanCreekStopByte, HardwareConstants.CleanCreekStopByte }, 0, out outB, out rc, out err);
+            bool stopped = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x2E, new byte[] { HardwareConstants.CleanCreekStopByte, HardwareConstants.CleanCreekStopByte }, 0, out outB, out rc, out err);
             Thread.Sleep(150);
             bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x2E, new byte[] { 0x00, 0x00 }, 0, out outB, out rc, out err);
-            InvokeRaw(HardwareConstants.WmiCmdGaming, 0x27, new byte[] { 0x00 }, 0, out outB, out rc, out err);
+            bool released = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x27, new byte[] { 0x00 }, 0, out outB, out rc, out err);
+            if (!stopped || !released || !ok) return HardwareOpResult.Fail("尚未确认停止除尘，正在重试恢复自动风扇", err);
             AppLogger.Audit("FAN", "已停止 CleanCreek 除尘并恢复自动控扇");
             return ok ? HardwareOpResult.Ok("已停止除尘并恢复自动风扇") : HardwareOpResult.Fail("停止除尘后恢复自动风扇异常", err);
         }
@@ -522,11 +539,17 @@ namespace Omen8F06Hub.Hardware
         /// <summary>
         /// 动效帧极速无阻塞下发：
         ///   - 使用 Monitor.TryEnter(5ms) 主动礼让高优先级温控/风扇 WMI 调用，绝不阻塞游戏控扇；
-        ///   - 默认双路(0)与基础(2)模式逐帧仅走非阻塞 LM03 (DSDT Stall 15us, <1ms)，彻底杜绝 LM0B 阻塞式 EC 邮箱 (Sleep 10ms×10) 引发 ACPI ID=13 超时；
-        ///   - 仅当用户手动强制选仅 Dojo(1) 模式时才允许走 LM0B（且由 LightingController 自动限速至 >=350ms/帧）。
+        ///   - 动画启动时已确定实际通道，Dojo 按 350 ms 限速，Basic 按 150 ms 限速。
         /// </summary>
         public bool WriteFourZoneFrameFast(byte[,] zoneRgb4x3, int brightnessPct, int protocolMode)
         {
+            bool busy;
+            return WriteFourZoneFrameFast(zoneRgb4x3, brightnessPct, protocolMode, out busy);
+        }
+
+        public bool WriteFourZoneFrameFast(byte[,] zoneRgb4x3, int brightnessPct, int protocolMode, out bool busy)
+        {
+            busy = false;
             if (zoneRgb4x3 == null || zoneRgb4x3.GetLength(0) != 4 || zoneRgb4x3.GetLength(1) != 3) return false;
             string blocked;
             if (!_breaker.AllowAttempt(out blocked)) return false;
@@ -535,13 +558,13 @@ namespace Omen8F06Hub.Hardware
             try
             {
                 Monitor.TryEnter(_lock, 5, ref lockTaken);
-                if (!lockTaken) return false; // 正在执行风扇/功耗 WMI，本帧优雅跳帧礼让
+                if (!lockTaken) { busy = true; return false; } // 风扇等操作优先，不计作写入失败
                 if (!_available || _instance == null) return false;
 
                 bool okAny = false;
                 byte[] outB; uint rc; string err;
 
-                if (protocolMode == 0 || protocolMode == 2)
+                if (protocolMode == 2)
                 {
                     if (_cachedColorTable128 == null || _cachedColorTable128.Length < 128)
                     {
@@ -563,8 +586,7 @@ namespace Omen8F06Hub.Hardware
                         okAny = true;
                 }
 
-                // 仅在用户显式选择「仅 Dojo(1)」时逐帧调用阻塞型 LM0B；默认(0)仅在启动时调用一次 LM0B 清态，逐帧纯走非阻塞 LM03
-                if (protocolMode == 1)
+                if (protocolMode == 0 || protocolMode == 1)
                 {
                     byte bright255 = MapBrightnessPctToDojo255(brightnessPct);
                     byte[] data = new byte[128];
@@ -609,6 +631,7 @@ namespace Omen8F06Hub.Hardware
                 try { _instance.Dispose(); } catch { }
                 _instance = null;
             }
+            _cachedColorTable128 = null;
             _scope = null;
             _available = false;
         }

@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using Omen8F06Hub.Models;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     public class LogEntry
     {
@@ -39,7 +39,7 @@ namespace Omen8F06Hub.Services
                 {
                     string logDir = Path.Combine(ConfigStore.DataDir, "logs");
                     if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
-                    _logFilePath = Path.Combine(logDir, string.Format("omen8f06_{0:yyyyMMdd}.log", DateTime.Now));
+                    _logFilePath = Path.Combine(logDir, string.Format("axion_{0:yyyyMMdd}.log", DateTime.Now));
                 }
                 catch
                 {

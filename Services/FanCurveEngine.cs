@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using Omen8F06Hub.Models;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     public class FanEvaluationResult
     {
@@ -35,6 +35,10 @@ namespace Omen8F06Hub.Services
         private int _lastAppliedGpu100 = 0;
         private bool _thermalOverrideActive = false;
 
+        private bool _gpuOverride;
+        public bool Protected { get { lock (_lock) return _thermalOverrideActive; } }
+
+        // Reset smoothing on profile changes, but keep thermal hysteresis latched.
         public void ResetState()
         {
             lock (_lock)
@@ -45,7 +49,6 @@ namespace Omen8F06Hub.Services
                 _gpuLevelIdx = 0;
                 _lastAppliedCpu100 = 0;
                 _lastAppliedGpu100 = 0;
-                _thermalOverrideActive = false;
             }
         }
 
@@ -66,7 +69,10 @@ namespace Omen8F06Hub.Services
                 // 1. 高温熔断安全守护（滞回释放：CPU >= 95°C 或 GPU >= 87°C 触发，降至 88°C/80°C 解除）
                 bool hotNow = (rawCpuTemp >= HardwareConstants.ThermalEmergencyCpuC)
                     || (gpuAvailable && rawGpuTemp >= HardwareConstants.ThermalEmergencyGpuC);
-                bool cooledNow = (rawCpuTemp <= HardwareConstants.ThermalEmergencyClearCpuC)
+                if (gpuAvailable && rawGpuTemp >= HardwareConstants.ThermalEmergencyGpuC) _gpuOverride = true;
+                if (gpuAvailable && rawGpuTemp > 0 && rawGpuTemp <= HardwareConstants.ThermalEmergencyClearGpuC) _gpuOverride = false;
+                bool cooledNow = !_gpuOverride && rawCpuTemp > 0 && (!gpuAvailable || rawGpuTemp > 0)
+                    && (rawCpuTemp <= HardwareConstants.ThermalEmergencyClearCpuC)
                     && (!gpuAvailable || rawGpuTemp <= HardwareConstants.ThermalEmergencyClearGpuC);
 
                 if (hotNow) _thermalOverrideActive = true;
@@ -86,7 +92,7 @@ namespace Omen8F06Hub.Services
                 }
 
                 // 2. BIOS 自动模式
-                if (mode == FanControlMode.AutoBios)
+                if (mode == FanControlMode.AutoBios || rawCpuTemp <= 0 || (gpuAvailable && rawGpuTemp <= 0))
                 {
                     res.ShouldUseBiosAuto = true;
                     res.TargetCpu100Rpm = 0;

@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Controls;
-using Omen8F06Hub.UI.Theme;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Controls;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
     /// <summary>
     /// 1:1 对齐 OmenXHub Preview/Fan.png 的极简 Windows 11 风扇控制页：
@@ -24,6 +24,8 @@ namespace Omen8F06Hub.UI.Pages
         private readonly Action<string, AlertSeverity> _toast;
 
         private readonly ComboBox _presetCombo;
+        private int _revision = -1;
+        private readonly TextBlock _feedback = Graphite.Label("",13,UiFactory.TextSecondary);
         private readonly ComboBox _fanModeCombo;
         private readonly Border _manualCard;
         private readonly Slider _manualCpuSlider;
@@ -55,11 +57,10 @@ namespace Omen8F06Hub.UI.Pages
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
             PresetProfile p = _coord.Config.GetActivePreset();
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
-            root.Children.Add(UiFactory.CreatePageHeader("风扇控制"));
+            StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // 内联预设选择器（同 Preview/Fan.png）
-            StackPanel presetRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, -4, 0, 14), VerticalAlignment = VerticalAlignment.Center };
+            StackPanel presetRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 14), VerticalAlignment = VerticalAlignment.Center };
             presetRow.Children.Add(new TextBlock { Text = "预设：", FontSize = 13, Foreground = UiFactory.TextSecondary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
             _presetCombo = new ComboBox { Width = 190 };
             for (int i = 0; i < _coord.Config.Presets.Count; i++)
@@ -70,17 +71,16 @@ namespace Omen8F06Hub.UI.Pages
                 ComboBoxItem it = _presetCombo.SelectedItem as ComboBoxItem;
                 if (it != null)
                 {
-                    _coord.ApplyPreset(it.Tag as string);
-                    SyncFromPreset();
+                    _coord.QueuePreset(it.Tag as string);
                 }
             };
             presetRow.Children.Add(_presetCombo);
 
-            Button bStepDown = UiFactory.CreateSecondaryButton("实时 -500 RPM", delegate { _coord.AdjustFanSpeedStep(-5); SyncFromPreset(); });
+            Button bStepDown = UiFactory.CreateSecondaryButton("− 500 RPM", delegate { _coord.AdjustFanSpeedStep(-5); SyncFromPreset(); });
             bStepDown.Margin = new Thickness(12, 0, 6, 0);
-            Button bStepUp = UiFactory.CreateSecondaryButton("实时 +500 RPM", delegate { _coord.AdjustFanSpeedStep(5); SyncFromPreset(); });
+            Button bStepUp = UiFactory.CreateSecondaryButton("+ 500 RPM", delegate { _coord.AdjustFanSpeedStep(5); SyncFromPreset(); });
             bStepUp.Margin = new Thickness(0, 0, 6, 0);
-            Button bMaxCool = UiFactory.CreateSecondaryButton("强冷 / 曲线切换", delegate { _coord.ToggleMaxCoolFan(); SyncFromPreset(); });
+            Button bMaxCool = UiFactory.CreateSecondaryButton("切换强冷", delegate { _coord.ToggleMaxCoolFan(); SyncFromPreset(); });
             presetRow.Children.Add(bStepDown);
             presetRow.Children.Add(bStepUp);
             presetRow.Children.Add(bMaxCool);
@@ -88,8 +88,8 @@ namespace Omen8F06Hub.UI.Pages
 
             root.Children.Add(UiFactory.CreateCard(new TextBlock
             {
-                Text = "游戏内免切屏全局热键（主窗最小化托盘后台仍生效）：Ctrl+Alt+O 开关温度监控 HUD  ·  Ctrl+Alt+↑/↓ 实时 ±500 RPM  ·  Ctrl+Alt+F 强冷↔智能曲线  ·  Ctrl+Alt+P 切预设",
-                FontSize = 11.5,
+                Text = "Ctrl + Alt　　O  监控浮窗　　 ↑ / ↓  调节 500 RPM　　 F  强冷开关　　 P  切换预设",
+                FontSize = 12,
                 Foreground = UiFactory.TextSecondary,
                 TextWrapping = TextWrapping.Wrap
             }, new Thickness(0, 0, 0, 10), new Thickness(14, 9, 14, 9)));
@@ -108,7 +108,10 @@ namespace Omen8F06Hub.UI.Pages
             fanModeRight.Children.Add(UiFactory.CreatePrimaryButton("应用", OnApplyFanMode));
 
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE9D9", "风扇配置",
-                "8F06 单位 100 RPM · FAMC=0 软件控扇 · 95°C/87°C 高温强制接管保护", fanModeRight));
+                "CPU 达 95°C 或 GPU 达 87°C 时启动高温保护", fanModeRight));
+
+            _feedback.Margin = new Thickness(14,0,10,12);
+            root.Children.Add(_feedback);
 
             // 可折叠手动定速卡片
             StackPanel manStack = new StackPanel();
@@ -120,6 +123,10 @@ namespace Omen8F06Hub.UI.Pages
             _manualGpuSlider.ValueChanged += delegate { _manualGpuText.Text = FormatRpm((int)_manualGpuSlider.Value); };
             manStack.Children.Add(MakeSliderRow("CPU 固定转速 (0=自动，1500–5400 RPM)", _manualCpuSlider, _manualCpuText));
             manStack.Children.Add(MakeSliderRow("GPU 固定转速 (0=自动，1500–5400 RPM)", _manualGpuSlider, _manualGpuText));
+            var applyManual=UiFactory.CreatePrimaryButton("应用手动转速",OnApplyFanMode);
+            applyManual.HorizontalAlignment=HorizontalAlignment.Right;
+            applyManual.Margin=new Thickness(0,8,0,0);
+            manStack.Children.Add(applyManual);
             _manualCard = UiFactory.CreateCard(manStack);
             _manualCard.Visibility = ((FanControlMode)p.FanModeInt == FanControlMode.ManualFixed) ? Visibility.Visible : Visibility.Collapsed;
             _fanModeCombo.SelectionChanged += delegate
@@ -139,13 +146,14 @@ namespace Omen8F06Hub.UI.Pages
             {
                 ComboBoxItem it = _curveTargetCombo.SelectedItem as ComboBoxItem;
                 _editingGpuCurve = (it != null && (bool)it.Tag);
+                _curveEditor.Accent=_editingGpuCurve ? Graphite.Ice : Graphite.Red;
                 _curveEditor.SetPoints(_editingGpuCurve ? _coord.Config.CustomGpuFanCurve : _coord.Config.CustomCpuFanCurve);
             };
             curveBox.Children.Add(UiFactory.CreateCardHeader("\uE70F", "自定义曲线", _curveTargetCombo));
             curveBox.Children.Add(new TextBlock
             {
-                Text = "拖拽白色圆点调整不同温度下的目标转速（自动守卫单调不降与 5400 RPM 安全上限，垂直虚线为当前实时温度）",
-                FontSize = 11.5,
+                Text = "拖动节点调节目标转速，虚线表示当前温度。转速随温度升高，最高 5400 RPM。",
+                FontSize = 12,
                 Foreground = UiFactory.TextMuted,
                 Margin = new Thickness(0, -4, 0, 10)
             });
@@ -212,7 +220,7 @@ namespace Omen8F06Hub.UI.Pages
             irRight.Children.Add(_irThreshSlider);
             irRight.Children.Add(_irThreshText);
             irRight.Children.Add(_irPl1Toggle);
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uEA18", "IR 表面过热保护降 PL1", "超过阈值 (42–54°C) 时每 30s 阶梯降 5W", irRight));
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uEA18", "机身过热时降低 PL1", "超过阈值 (42–54°C) 时每 30s 阶梯降 5W", irRight));
 
             // 4. CleanCreek 30 秒双扇逆转除尘
             StackPanel cleanBox = new StackPanel();
@@ -221,19 +229,20 @@ namespace Omen8F06Hub.UI.Pages
             _cleanStartBtn.Margin = new Thickness(0, 0, 8, 0);
             _cleanStopBtn = UiFactory.CreateDangerButton("急停", delegate
             {
-                HardwareOpResult r = _coord.CleanCreek.Stop();
+                HardwareOpResult r = _coord.StopCleaning();
                 if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Info : AlertSeverity.Danger);
             });
             _cleanStopBtn.IsEnabled = false;
             cleanBtns.Children.Add(_cleanStartBtn);
             cleanBtns.Children.Add(_cleanStopBtn);
-            cleanBox.Children.Add(UiFactory.CreateCardHeader("\uE72C", "风扇逆转除尘 (CleanCreek · 双扇原生支持)", cleanBtns));
+            cleanBox.Children.Add(UiFactory.CreateCardHeader("\uE72C", "双风扇逆转除尘", cleanBtns));
             _cleanStatusText = new TextBlock { Text = "检测前置安全条件中...", FontSize = 12, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
             _cleanBar = new ProgressBar { Minimum = 0, Maximum = HardwareConstants.CleanCreekDurationSec, Value = 0, Height = 5, Foreground = UiFactory.AccentBlue, Background = UiFactory.BgInnerWell, BorderThickness = new Thickness(0) };
             cleanBox.Children.Add(_cleanStatusText);
             cleanBox.Children.Add(_cleanBar);
             root.Children.Add(UiFactory.CreateCard(cleanBox));
 
+            _coord.PresetsChanged += delegate { Dispatcher.BeginInvoke(new Action(SyncFromPreset)); };
             Content = root;
             SyncFromPreset();
         }
@@ -266,7 +275,7 @@ namespace Omen8F06Hub.UI.Pages
             if (!UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "确认启动风扇逆转除尘",
                 "即将以 3700 / 3900 RPM 反向运行双扇 30 秒。请勿在期间高负载运行或遮挡出风口；随时可点击「急停」中断。", "开始除尘"))
                 return;
-            HardwareOpResult r = _coord.CleanCreek.Start(snap, _coord.IsSimulationMode);
+            HardwareOpResult r = _coord.StartCleaning();
             if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Danger);
         }
 
@@ -275,6 +284,11 @@ namespace Omen8F06Hub.UI.Pages
             _suppressPresetEvent = true;
             try
             {
+                while (_presetCombo.Items.Count < _coord.Config.Presets.Count)
+                {
+                    var entry = _coord.Config.Presets[_presetCombo.Items.Count];
+                    _presetCombo.Items.Add(new ComboBoxItem { Content=entry.Name,Tag=entry.Id });
+                }
                 PresetProfile p = _coord.Config.GetActivePreset();
                 for (int i = 0; i < _presetCombo.Items.Count; i++)
                 {
@@ -292,6 +306,17 @@ namespace Omen8F06Hub.UI.Pages
         public void UpdateTelemetry(TelemetrySnapshot s)
         {
             if (s == null) return;
+            var item = _presetCombo.SelectedItem as ComboBoxItem;
+            if (item == null || (string)item.Tag != _coord.Config.ActivePresetId || _revision!=_coord.FanRevision)
+            {
+                SyncFromPreset();
+                _revision=_coord.FanRevision;
+            }
+            string hint=!string.IsNullOrEmpty(s.LastErrorSummary) ? s.LastErrorSummary :
+                s.ThermalOverrideActive ? "高温保护" : _coord.IsBoostActive ? "强冷中，再次点击恢复" : "当前策略";
+            _feedback.Text=string.Format("{0}    ·    目标  {1} / {2}    ·    实测  {3} / {4} RPM",hint,
+                FormatRpm(s.TargetFanCpu100Rpm),FormatRpm(s.TargetFanGpu100Rpm),s.FanCpuRpm,s.FanGpuRpm);
+            _feedback.Foreground=string.IsNullOrEmpty(s.LastErrorSummary)?UiFactory.TextSecondary:UiFactory.AccentAmber;
             _curveEditor.UpdateLivePoint(_editingGpuCurve ? s.GpuTempC : s.CpuTempC, _editingGpuCurve ? s.FanGpuRpm : s.FanCpuRpm);
 
             if (s.CleanCreekActive)

@@ -5,13 +5,13 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Controls;
-using Omen8F06Hub.UI.Theme;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Controls;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
     /// <summary>
     /// 升级版 Windows 11 灯光与按键控制页：
@@ -31,6 +31,7 @@ namespace Omen8F06Hub.UI.Pages
         private readonly CheckBox _tempSyncToggle;
         private readonly Slider _brightSlider;
         private readonly TextBlock _brightText;
+        private readonly TextBlock _lightingStatus;
         private readonly ComboBox _protoCombo;
         private readonly ComboBox _dojoEffectCombo;
         private readonly ComboBox _dojoThemeCombo;
@@ -64,11 +65,11 @@ namespace Omen8F06Hub.UI.Pages
             };
 
             LightingConfig lcfg = _coord.Config.Lighting;
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
+            StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // 标题 + 即时生效总开关
             StackPanel titleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14), VerticalAlignment = VerticalAlignment.Center };
-            titleRow.Children.Add(new TextBlock { Text = "灯光控制", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = UiFactory.TextPrimary, Margin = new Thickness(0, 0, 16, 0) });
+            titleRow.Children.Add(new TextBlock { Text = "键盘背光", FontSize = 16, FontWeight = FontWeights.Bold, Foreground = UiFactory.TextPrimary, Margin = new Thickness(0, 0, 16, 0) });
             _lightToggle = UiFactory.CreateToggle("", lcfg.Enabled);
             _lightToggle.Click += delegate
             {
@@ -76,7 +77,10 @@ namespace Omen8F06Hub.UI.Pages
                 PushLightingNow(true);
             };
             titleRow.Children.Add(_lightToggle);
-            titleRow.Children.Add(new TextBlock { Text = "所有灯效与亮度调整即时下发", FontSize = 11.5, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) });
+            _lightingStatus = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 0, 0), MaxWidth = 480, TextWrapping = TextWrapping.Wrap };
+            titleRow.Children.Add(_lightingStatus);
+            RefreshLightingStatus();
             root.Children.Add(titleRow);
 
             // WDL 冲突提示条
@@ -90,7 +94,7 @@ namespace Omen8F06Hub.UI.Pages
             wdlRow.Children.Add(openWdl);
             wdlRow.Children.Add(new TextBlock
             {
-                Text = "Windows 动态光效 (WDL) 当前处于开启状态，系统会接管键盘背光；如需使用 8F06 4 区控灯请先关闭动态光效。",
+                Text = "Windows 动态光效可能接管键盘。如果预览与实体键盘不同，请检查系统动态光效设置。",
                 FontSize = 12,
                 Foreground = UiFactory.TextSecondary,
                 TextWrapping = TextWrapping.Wrap,
@@ -114,14 +118,14 @@ namespace Omen8F06Hub.UI.Pages
             StackPanel kbCard = new StackPanel();
             StackPanel protoRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _protoCombo = new ComboBox { Width = 206, Margin = new Thickness(0, 0, 8, 0) };
-            _protoCombo.Items.Add(new ComboBoxItem { Content = "安全双路 (推荐 · LM03防阻塞)", Tag = 0 });
-            _protoCombo.Items.Add(new ComboBoxItem { Content = "仅 Dojo (LM0B 限速低频)", Tag = 1 });
+            _protoCombo.Items.Add(new ComboBoxItem { Content = "自动 · 动效优先 Dojo", Tag = 0 });
+            _protoCombo.Items.Add(new ComboBoxItem { Content = "仅 Dojo (LM0B)", Tag = 1 });
             _protoCombo.Items.Add(new ComboBoxItem { Content = "仅 Basic (LM03+LM05)", Tag = 2 });
             _protoCombo.SelectedIndex = Math.Max(0, Math.Min(2, lcfg.ProtocolMode));
             _protoCombo.SelectionChanged += delegate { if (!_suppressApply) PushLightingNow(true); };
-            protoRight.Children.Add(_protoCombo);
+            if (coord.Advanced) protoRight.Children.Add(_protoCombo);
             protoRight.Children.Add(UiFactory.CreatePrimaryButton("重发灯效", delegate { PushLightingNow(true); }));
-            kbCard.Children.Add(UiFactory.CreateCardHeader("\uE790", "4 区键盘背光 (WMI 0x20009 · Dojo LM0B + LM03)", protoRight));
+            kbCard.Children.Add(UiFactory.CreateCardHeader("\uE790", "四区灯光预览", protoRight));
 
             _keyboard = new RealisticKeyboardMockup();
             _keyboard.Margin = new Thickness(0, 0, 0, 12);
@@ -132,7 +136,7 @@ namespace Omen8F06Hub.UI.Pages
             };
             kbCard.Children.Add(_keyboard);
 
-            _zoneHint = new TextBlock { Text = "当前选中：区 1（点击下方色块即时上色，或同步到全部 4 区）", FontSize = 11.5, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 8) };
+            _zoneHint = new TextBlock { Text = "当前选中：区 1（点击下方色块即时上色，或同步到全部 4 区）", FontSize = 12, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 8) };
             kbCard.Children.Add(_zoneHint);
 
             WrapPanel swRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -146,6 +150,17 @@ namespace Omen8F06Hub.UI.Pages
                     BorderBrush = UiFactory.BorderBright, BorderThickness = new Thickness(1),
                     Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, ToolTip = hex
                 };
+                var zoom=new ScaleTransform();
+                sw.RenderTransformOrigin=new Point(.5,.5); sw.RenderTransform=zoom;
+                Action<double> resize=delegate(double size) {
+                    if(!Motion.Enabled) return;
+                    double previous=zoom.ScaleX;
+                    zoom.ScaleX=zoom.ScaleY=size;
+                    zoom.BeginAnimation(ScaleTransform.ScaleXProperty,Motion.Tween(previous,size,155));
+                    zoom.BeginAnimation(ScaleTransform.ScaleYProperty,Motion.Tween(previous,size,155));
+                };
+                sw.MouseEnter+=delegate {resize(1.16);};
+                sw.MouseLeave+=delegate {resize(1);};
                 sw.MouseLeftButtonDown += delegate
                 {
                     _coord.Config.Lighting.ZoneHexColors[_keyboard.SelectedZone] = hex;
@@ -186,7 +201,7 @@ namespace Omen8F06Hub.UI.Pages
                 bool on = (_tempSyncToggle.IsChecked == true);
                 _coord.Config.Lighting.TempSyncMode = on;
                 if (on) { _dojoToggle.IsChecked = false; _coord.Config.Lighting.UseDojoAnimation = false; }
-                _coord.SaveConfigQuiet();
+                PushLightingNow(false);
                 if (_toast != null) _toast(on ? "已开启键盘背光随温度变色（冰蓝→翠绿→暖黄→炽红）" : "已关闭温度联动变色", AlertSeverity.Info);
             };
             swRow.Children.Add(_tempSyncToggle);
@@ -209,7 +224,7 @@ namespace Omen8F06Hub.UI.Pages
             DockPanel bHead = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
             DockPanel.SetDock(_brightText, Dock.Right);
             bHead.Children.Add(_brightText);
-            bHead.Children.Add(new TextBlock { Text = "背光亮度（Dojo 0..255 全量程 + LM05 同步）", FontSize = 12, Foreground = UiFactory.TextSecondary });
+            bHead.Children.Add(new TextBlock { Text = "背光亮度", FontSize = 12, Foreground = UiFactory.TextSecondary });
             kbCard.Children.Add(bHead);
             kbCard.Children.Add(_brightSlider);
 
@@ -275,8 +290,10 @@ namespace Omen8F06Hub.UI.Pages
             kbCard.Children.Add(dojoRow);
             root.Children.Add(UiFactory.CreateCard(kbCard));
 
+            if (_coord.Advanced)
+            {
             // 2. OMEN 键与 WinLock
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE765", "物理专属键与游戏防误触"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE765", "快捷键与防误触"));
 
             _omenKeyCombo = new ComboBox { Width = 220 };
             _omenKeyCombo.Items.Add(new ComboBoxItem { Content = "呼出 / 隐藏主窗口", Tag = OmenKeyAction.ToggleWindow });
@@ -296,14 +313,13 @@ namespace Omen8F06Hub.UI.Pages
             _winLockToggle.Click += delegate
             {
                 bool on = (_winLockToggle.IsChecked == true);
-                bool ok = _coord.Hooks.SetWinKeyLock(on);
-                _coord.Config.WinLockEnabled = ok && on;
-                _coord.SaveConfigQuiet();
+                bool ok = _coord.SetWinKeyLock(on);
                 if (_toast != null) _toast(ok ? (on ? "Win 键锁已开启" : "Win 键锁已解除") : "安装键盘钩子失败", ok ? AlertSeverity.Success : AlertSeverity.Danger);
             };
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE72E", "游戏防误触 Win 键锁",
-                "通过 WH_KEYBOARD_LL 低级钩子拦截左右 Win 键，退出自动解锁", _winLockToggle));
+                "仅当前会话生效，每次启动默认关闭", _winLockToggle));
 
+            }
             Content = root;
 
             _coord.LightingFrameRendered += delegate(string[] hex4)
@@ -311,7 +327,8 @@ namespace Omen8F06Hub.UI.Pages
                 if (hex4 == null || hex4.Length != 4) return;
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
-                    if (_lightToggle.IsChecked == true)
+                    if (IsVisible && _lightToggle.IsChecked == true &&
+                        (_dojoToggle.IsChecked == true || _tempSyncToggle.IsChecked == true) && !_coord.LightingWriteFault)
                         _keyboard.UpdatePreview(hex4, (int)_brightSlider.Value, true);
                 }));
             };
@@ -319,6 +336,7 @@ namespace Omen8F06Hub.UI.Pages
 
         private void PushLightingNow(bool showToast)
         {
+            _debounceTimer.Stop();
             LightingConfig cfg = _coord.Config.Lighting;
             cfg.Enabled = (_lightToggle.IsChecked == true);
             cfg.UseDojoAnimation = (_dojoToggle.IsChecked == true);
@@ -338,16 +356,36 @@ namespace Omen8F06Hub.UI.Pages
             if (dr != null) cfg.DojoDirection = (int)dr.Tag;
 
             HardwareOpResult r = _coord.ApplyLighting();
+            RefreshLightingStatus();
             if ((showToast || !r.Success) && _toast != null)
                 _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Danger);
+        }
+
+        private void RefreshLightingStatus()
+        {
+            string status = _coord.LightingStatus;
+            if (string.IsNullOrEmpty(status))
+                status = !_coord.Config.Lighting.Enabled ? "背光已关闭" :
+                    (_coord.IsSimulationMode ? "模拟预览 · 不控制实体键盘" : "调整颜色或选择动态灯效");
+            _lightingStatus.Text = status;
+            _lightingStatus.Foreground = _coord.LightingWriteFault ? UiFactory.AccentAmber : UiFactory.TextMuted;
         }
 
         public void UpdateTelemetry(TelemetrySnapshot s)
         {
             if (s == null) return;
+            RefreshLightingStatus();
             _wdlBanner.Visibility = s.WdlLightingEnabled ? Visibility.Visible : Visibility.Collapsed;
             _suppressApply = true;
-            try { _winLockToggle.IsChecked = s.WinKeyLocked; }
+            try
+            {
+                if (_winLockToggle!=null) _winLockToggle.IsChecked = s.WinKeyLocked;
+                if (_lightToggle.IsChecked != _coord.Config.Lighting.Enabled)
+                {
+                    _lightToggle.IsChecked=_coord.Config.Lighting.Enabled;
+                    _keyboard.UpdatePreview(_coord.Config.Lighting.ZoneHexColors,(int)_brightSlider.Value,_coord.Config.Lighting.Enabled);
+                }
+            }
             finally { _suppressApply = false; }
         }
 

@@ -1,17 +1,18 @@
 using System;
 using System.Globalization;
+using System.Diagnostics;
 using System.Threading;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
+using AXION.Hardware;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 8F06 4 区键盘灯效与实时软件渲染动效引擎：
     ///   - 8F06 固件不内置 4 区独立动画状态机（与官方 OMEN Light Studio 一致，动画需逐帧写入 4 区静态色）；
     ///   - 内置 9 种丝滑动态灯效（色彩循环/星光/呼吸/彩虹波浪/雨滴/脉冲/缤纷彩纸/烈日辉光/横向扫光），
     ///     支持 5 大主题色板、4 档速度、双向流动与左右分区反转；
-    ///   - ~6.7 FPS (150ms) 无阻塞 LM03 单飞跳帧调度 + WMI 锁主动礼让，绝不阻塞 EC 邮箱、绝不抢占游戏控扇。
+    ///   - 自动模式优先使用限速的 Dojo，Basic 为兼容通道。硬件忙时跳帧。
     /// </summary>
     public class LightingController : IDisposable
     {
@@ -38,12 +39,23 @@ namespace Omen8F06Hub.Services
             "自定义 4 区色 (Custom)"
         };
 
-        private readonly HpBiosWmiClient _wmi;
+        private readonly ILightingDevice _wmi;
+        private readonly string _logTag;
         private readonly object _animLock = new object();
-        private Timer _animTimer;
+        private object _animationToken;
+        private IDisposable _animTimer;
+        internal delegate IDisposable ScheduleFrame(TimerCallback tick, object token, int intervalMs);
+        private readonly ScheduleFrame _schedule;
         private int _frameInFlight;
-        private DateTime _animStartUtc;
-        private bool _animRunning;
+        private readonly Stopwatch _elapsed = new Stopwatch();
+        private volatile bool _animRunning;
+        private int _failures;
+        private int _busyFrames;
+        private volatile string _status = "";
+        private volatile bool _writeFault;
+        private string _route;
+        public string Status { get { return _status; } }
+        public bool WriteFault { get { return _writeFault; } }
         private bool _animSimulated;
         private int _animEffectId;
         private int _animSpeed;
@@ -60,61 +72,49 @@ namespace Omen8F06Hub.Services
         public bool IsAnimationRunning { get { return _animRunning; } }
 
         public LightingController(HpBiosWmiClient wmi)
+            : this(wmi, (tick, token, interval) => new Timer(tick, token, interval, interval)) { }
+
+        internal LightingController(ILightingDevice device, ScheduleFrame schedule)
         {
-            _wmi = wmi;
+            _wmi = device;
+            _logTag = device is HpBiosWmiClient ? "LIGHT" : "TEST_LIGHT";
+            _schedule = schedule;
         }
 
         public HardwareOpResult Apply(LightingConfig cfg, bool simulated, bool wdlEnabled)
         {
-            if (cfg == null) return HardwareOpResult.Fail("灯光配置为空");
-            int bright = cfg.Enabled ? Math.Max(0, Math.Min(100, cfg.BrightnessPct)) : 0;
-            byte[,] rgb = ParseFourZones(cfg.ZoneHexColors, cfg.ReverseZoneOrder);
-            _lastTempBand = -1;
-
-            // 先停止旧动画再决定是关灯、静态还是启动新动画
-            StopAnimation();
-
-            if (simulated)
+            lock (_animLock)
             {
-                if (cfg.Enabled && bright > 0 && cfg.UseDojoAnimation)
+                if (_disposed || cfg == null) return HardwareOpResult.Fail("灯光控制不可用");
+                StopAnimation();
+                _lastTempBand = -1;
+                _writeFault = false;
+                int bright = cfg.Enabled ? Math.Max(0, Math.Min(100, cfg.BrightnessPct)) : 0;
+                HardwareOpResult result;
+                if (bright > 0 && cfg.UseDojoAnimation)
                 {
-                    StartAnimationInternal(cfg, true);
-                    AppLogger.Audit("LIGHT", string.Format("[模拟模式] 已启动实时动效: Effect={0}, Theme={1}, Speed={2}, Bright={3}%",
-                        cfg.DojoEffectId, cfg.DojoTheme, cfg.DojoSpeed, bright));
-                    return HardwareOpResult.Ok(string.Format("[模拟] 已启动实时动效「{0}」（亮度 {1}%）",
-                        GetEffectShortName(cfg.DojoEffectId), bright), true);
+                    result = StartAnimation(cfg, bright, simulated);
                 }
-                AppLogger.Audit("LIGHT", string.Format("[模拟模式] 键盘灯光已更新: On={0}, Bright={1}%", cfg.Enabled, bright));
-                return HardwareOpResult.Ok(string.Format("[模拟] 已应用{0}（亮度 {1}%）",
-                    bright == 0 ? "关闭背光" : " 4 区静态背光", bright), true);
-            }
+                else
+                {
+                    _status = bright == 0 ? (cfg.Enabled ? "亮度为 0%，调高后恢复" : "背光已关闭")
+                        : (cfg.TempSyncMode ? "随温度变色" : "四区静态颜色");
+                    if (simulated) result = HardwareOpResult.Ok("[模拟] " + _status, true);
+                    else if (bright == 0) result = _wmi.SetLightingOff(cfg.ProtocolMode);
+                    else result = _wmi.SetFourZoneStaticColors(ParseFourZones(cfg.ZoneHexColors, cfg.ReverseZoneOrder),
+                        bright, cfg.ProtocolMode);
+                }
 
-            HardwareOpResult res;
-            if (!cfg.Enabled || bright == 0)
-            {
-                res = _wmi.SetLightingOff(cfg.ProtocolMode);
+                if (!result.Success)
+                {
+                    _writeFault = true;
+                    _status = result.UserMessage;
+                    AppLogger.Warn(_logTag, _status, result.RawErrorContext);
+                }
+                else if (!simulated && wdlEnabled)
+                    result.UserMessage += "（Windows 动态光效可能接管键盘）";
+                return result;
             }
-            else if (cfg.UseDojoAnimation)
-            {
-                // 启动时单次设好亮度并调用一次 LM0B Static 清空固件残留动效，随后逐帧纯走非阻塞 LM03，避免高频阻塞 EC 邮箱
-                _wmi.SetLightingBrightness(bright);
-                if (cfg.ProtocolMode == 0 || cfg.ProtocolMode == 1)
-                    _wmi.SetDojoStaticColors(rgb, bright);
-                StartAnimationInternal(cfg, false);
-                AppLogger.Audit("LIGHT", string.Format("已启动低负载 4 区实时动效引擎: Effect={0} ({1}), Theme={2}, Speed={3}, Dir={4}, Bright={5}%, Proto={6}",
-                    cfg.DojoEffectId, GetEffectShortName(cfg.DojoEffectId), cfg.DojoTheme, cfg.DojoSpeed, cfg.DojoDirection, bright, cfg.ProtocolMode));
-                res = HardwareOpResult.Ok(string.Format("已启动实时动效「{0}」（亮度 {1}%）", GetEffectShortName(cfg.DojoEffectId), bright));
-            }
-            else
-            {
-                res = _wmi.SetFourZoneStaticColors(rgb, bright, cfg.ProtocolMode);
-            }
-
-            if (res.Success && wdlEnabled)
-            {
-                res.UserMessage += "（提示：Windows 动态光效 WDL 已开启，可能会接管键盘灯光）";
-            }
-            return res;
         }
 
         public void StopAnimation()
@@ -122,67 +122,120 @@ namespace Omen8F06Hub.Services
             lock (_animLock)
             {
                 _animRunning = false;
-                if (_animTimer != null)
-                {
-                    try { _animTimer.Dispose(); } catch { }
-                    _animTimer = null;
-                }
+                _animationToken = null;
+                _elapsed.Stop();
+                if (_animTimer != null) { _animTimer.Dispose(); _animTimer = null; }
             }
         }
 
-        private void StartAnimationInternal(LightingConfig cfg, bool simulated)
+        private HardwareOpResult StartAnimation(LightingConfig cfg, int brightness, bool simulated)
         {
-            lock (_animLock)
+            _animSimulated = simulated;
+            _animEffectId = Math.Max(1, Math.Min(9, cfg.DojoEffectId));
+            _animSpeed = Math.Max(0, Math.Min(3, cfg.DojoSpeed));
+            _animDirection = cfg.DojoDirection == 1 ? 1 : 0;
+            _animTheme = Math.Max(0, Math.Min(4, cfg.DojoTheme));
+            _animBrightness = brightness;
+            _animReverseZones = cfg.ReverseZoneOrder;
+            _animBaseRgb = ParseFourZones(cfg.ZoneHexColors, false);
+            _animProtocol = cfg.ProtocolMode == 2 ? 2 : 1;
+            _failures = _busyFrames = 0;
+
+            // Start with the effect's actual colors. The saved static zones can all be black.
+            byte[,] first = RenderAnimationFrame(_animEffectId, _animTheme, _animSpeed, _animDirection, _animBaseRgb, 0);
+            if (!simulated)
             {
-                if (_disposed) return;
-                _animSimulated = simulated;
-                _animEffectId = Math.Max(1, Math.Min(9, cfg.DojoEffectId));
-                _animSpeed = Math.Max(0, Math.Min(3, cfg.DojoSpeed));
-                _animDirection = (cfg.DojoDirection == 1) ? 1 : 0;
-                _animTheme = Math.Max(0, Math.Min(4, cfg.DojoTheme));
-                _animBrightness = Math.Max(5, Math.Min(100, cfg.BrightnessPct));
-                _animProtocol = Math.Max(0, Math.Min(2, cfg.ProtocolMode));
-                _animReverseZones = cfg.ReverseZoneOrder;
-                _animBaseRgb = ParseFourZones(cfg.ZoneHexColors, false);
-                _animStartUtc = DateTime.UtcNow;
-                _animRunning = true;
-                // 非阻塞 LM03 使用 150ms (~6.7 FPS) 兼顾丝滑与极低 EC 占空比；若强制仅 Dojo LM0B 则限速至 350ms 防 EC 超时
-                int intervalMs = (_animProtocol == 1) ? 350 : 150;
-                _animTimer = new Timer(OnAnimTick, null, 0, intervalMs);
+                byte[,] physical = _animReverseZones ? ReverseFrame(first) : first;
+                HardwareOpResult initial;
+                if (_animProtocol == 1)
+                {
+                    // On 8F06 a successful LM03 acknowledgement does not imply a visible change.
+                    // Keep the same Dojo path for the first and subsequent frames.
+                    _wmi.SetLightingBrightness(brightness);
+                    initial = _wmi.SetDojoStaticColors(physical, brightness);
+                    if (!initial.Success && cfg.ProtocolMode == 0)
+                    {
+                        AppLogger.Warn(_logTag, "Dojo 首帧失败，尝试 Basic", initial.RawErrorContext);
+                        _animProtocol = 2;
+                        initial = _wmi.SetFourZoneStaticColors(physical, brightness, 2);
+                    }
+                }
+                else initial = _wmi.SetFourZoneStaticColors(physical, brightness, 2);
+                if (!initial.Success)
+                    return HardwareOpResult.Fail("动画首帧写入失败，请检查通道后重发灯效", initial.RawErrorContext);
             }
+
+            _route = simulated ? "模拟预览" : (_animProtocol == 1 ? "Dojo · LM0B" :
+                (cfg.ProtocolMode == 0 ? "Basic · LM03 兼容模式" : "Basic · LM03"));
+            _status = simulated ? "模拟预览 · 不控制实体键盘" : _route + " · 正在发送";
+            int interval = simulated ? 100 : (_animProtocol == 1 ? 350 : 150);
+            _elapsed.Restart();
+            _animationToken = new object();
+            _animRunning = true;
+            _animTimer = _schedule(OnAnimTick, _animationToken, interval);
+            AppLogger.Audit(_logTag, string.Format("动态灯效首帧 {0}，效果 {1}，协议选项 {2}，间隔 {3} ms",
+                _route, _animEffectId, cfg.ProtocolMode, interval));
+            PublishFrame(first);
+            return HardwareOpResult.Ok(_route + " · " + GetEffectShortName(_animEffectId), simulated);
         }
 
-        private void OnAnimTick(object state)
+        private void PublishFrame(byte[,] logical)
         {
-            if (!_animRunning || _disposed) return;
-            if (Interlocked.CompareExchange(ref _frameInFlight, 1, 0) != 0) return; // 上一帧未完直接跳帧不排队
+            var handler = FrameRendered;
+            if (handler == null) return;
+            var zones = new string[4];
+            for (int i = 0; i < 4; i++)
+                zones[i] = string.Format("#{0:X2}{1:X2}{2:X2}", logical[i, 0], logical[i, 1], logical[i, 2]);
+            try { handler(zones); } catch (Exception ex) { AppLogger.Warn(_logTag, "预览更新失败", ex.Message); }
+        }
+
+        private void OnAnimTick(object token)
+        {
+            if (Interlocked.CompareExchange(ref _frameInFlight, 1, 0) != 0) return;
             try
             {
-                double elapsed = (DateTime.UtcNow - _animStartUtc).TotalSeconds;
-                byte[,] logicalFrame = RenderAnimationFrame(_animEffectId, _animTheme, _animSpeed, _animDirection, _animBaseRgb, elapsed);
-
-                // 通知 UI 同步预览（始终保持视觉区 1..4 顺序）
-                Action<string[]> cb = FrameRendered;
-                if (cb != null)
+                lock (_animLock)
                 {
-                    string[] hex4 = new string[4];
-                    for (int i = 0; i < 4; i++)
-                        hex4[i] = string.Format("#{0:X2}{1:X2}{2:X2}", logicalFrame[i, 0], logicalFrame[i, 1], logicalFrame[i, 2]);
-                    try { cb(hex4); } catch { }
-                }
-
-                // 下发硬件（按是否反转物理分区顺序）
-                if (!_animSimulated)
-                {
-                    byte[,] hwFrame = _animReverseZones ? ReverseFrame(logicalFrame) : logicalFrame;
-                    _wmi.WriteFourZoneFrameFast(hwFrame, _animBrightness, _animProtocol);
+                    if (!_animRunning || _disposed || !ReferenceEquals(token, _animationToken)) return;
+                    try
+                    {
+                        byte[,] logical = RenderAnimationFrame(_animEffectId, _animTheme, _animSpeed,
+                            _animDirection, _animBaseRgb, _elapsed.Elapsed.TotalSeconds);
+                        if (!_animSimulated)
+                        {
+                            bool busy;
+                            byte[,] physical = _animReverseZones ? ReverseFrame(logical) : logical;
+                            if (!_wmi.WriteFourZoneFrameFast(physical, _animBrightness, _animProtocol, out busy))
+                            {
+                                if (busy)
+                                {
+                                    if (++_busyFrames >= 6) _status = _route + " · 等待硬件空闲";
+                                    return;
+                                }
+                                RecordFailure("WMI 写入失败");
+                                return;
+                            }
+                            if (_failures > 0 || _busyFrames > 0) _status = _route + " · 正在发送";
+                            _failures = _busyFrames = 0;
+                        }
+                        // Only advance the live preview after a successful hardware request.
+                        PublishFrame(logical);
+                    }
+                    catch (Exception ex) { RecordFailure(ex.Message); }
                 }
             }
-            catch { }
-            finally
-            {
-                Interlocked.Exchange(ref _frameInFlight, 0);
-            }
+            finally { Interlocked.Exchange(ref _frameInFlight, 0); }
+        }
+
+        private void RecordFailure(string error)
+        {
+            _busyFrames = 0;
+            _status = _route + " · 写入失败，正在重试";
+            if (++_failures < 3) return;
+            StopAnimation();
+            _writeFault = true;
+            _status = _route + " · 动效已暂停，请点重发灯效";
+            AppLogger.Warn(_logTag, _status, error);
         }
 
         /// <summary>
@@ -401,7 +454,7 @@ namespace Omen8F06Hub.Services
         /// </summary>
         public void ApplyTemperatureReactive(LightingConfig cfg, int maxTempC, bool simulated)
         {
-            if (cfg == null || !cfg.Enabled || !cfg.TempSyncMode) return;
+            if (cfg == null || !cfg.Enabled || !cfg.TempSyncMode || cfg.UseDojoAnimation || cfg.BrightnessPct <= 0) return;
             int band;
             byte r, g, b;
             if (maxTempC < 50) { band = 0; r = 0x38; g = 0xBD; b = 0xF8; }
@@ -421,7 +474,7 @@ namespace Omen8F06Hub.Services
             {
                 byte[,] rgb = new byte[4, 3];
                 FillAll(rgb, r, g, b);
-                _wmi.SetFourZoneStaticColors(rgb, Math.Max(20, cfg.BrightnessPct), cfg.ProtocolMode);
+                _wmi.SetFourZoneStaticColors(rgb, cfg.BrightnessPct, cfg.ProtocolMode);
             }
         }
 
@@ -460,8 +513,7 @@ namespace Omen8F06Hub.Services
 
         public void Dispose()
         {
-            _disposed = true;
-            StopAnimation();
+            lock (_animLock) { _disposed = true; StopAnimation(); }
         }
     }
 }

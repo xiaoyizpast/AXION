@@ -5,10 +5,11 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.UI.Theme;
+using System.Windows.Media.Animation;
+using AXION.Models;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Controls
+namespace AXION.UI.Controls
 {
     /// <summary>
     /// 1:1 OmenXHub 风扇页同款极简白线拖拽曲线编辑器：
@@ -20,6 +21,7 @@ namespace Omen8F06Hub.UI.Controls
     {
         private readonly Canvas _canvas;
         private List<FanCurvePoint> _points;
+        private List<FanCurvePoint> _beforeDrag;
         private int _dragIndex = -1;
         private int _liveTempC = 55;
         private int _liveRpm = 2200;
@@ -33,6 +35,7 @@ namespace Omen8F06Hub.UI.Controls
         private const double MaxTemp = 100.0;
         private const double MaxSpeed100 = HardwareConstants.FanMaxSafe100Rpm; // 54
 
+        public SolidColorBrush Accent = Graphite.Red;
         public event Action<List<FanCurvePoint>> CurveEdited;
 
         public FanCurveEditor(string title, Color unusedAccent, List<FanCurvePoint> initialPoints)
@@ -61,6 +64,14 @@ namespace Omen8F06Hub.UI.Controls
             root.Children.Add(_statusLabel);
             Child = root;
 
+            _canvas.LostMouseCapture += delegate
+            {
+                if (_dragIndex < 0) return;
+                _dragIndex=-1;
+                if (_beforeDrag!=null) _points=_beforeDrag;
+                _statusLabel.Text="RPM";
+                Redraw();
+            };
             _canvas.MouseLeftButtonDown += OnMouseDown;
             _canvas.MouseMove += OnMouseMove;
             _canvas.MouseLeftButtonUp += OnMouseUp;
@@ -71,12 +82,15 @@ namespace Omen8F06Hub.UI.Controls
         {
             _points = ClonePoints(pts);
             Redraw();
+            if(IsVisible) Motion.Reveal(_canvas,0,6);
         }
 
         public void UpdateLivePoint(int tempC, int rpm)
         {
+            if (_liveTempC==tempC && _liveRpm==rpm) return;
             _liveTempC = tempC;
             _liveRpm = rpm;
+            if (_dragIndex < 0) _statusLabel.Text=string.Format("RPM     {0}    ·    {1} RPM",tempC>0?tempC+"°C":"—",rpm);
             Redraw();
         }
 
@@ -93,6 +107,7 @@ namespace Omen8F06Hub.UI.Controls
             }
             if (nearest >= 0)
             {
+                _beforeDrag=ClonePoints(_points);
                 _dragIndex = nearest;
                 _canvas.CaptureMouse();
             }
@@ -133,6 +148,7 @@ namespace Omen8F06Hub.UI.Controls
                 _dragIndex = -1;
                 _canvas.ReleaseMouseCapture();
                 _statusLabel.Text = "RPM";
+                Redraw();
                 Action<List<FanCurvePoint>> cb = CurveEdited;
                 if (cb != null) cb(ClonePoints(_points));
             }
@@ -206,10 +222,27 @@ namespace Omen8F06Hub.UI.Controls
                 for (int i = 0; i < _points.Count; i++)
                     linePts.Add(DataToCanvas(_points[i].TempC, _points[i].Speed100Rpm));
 
+                var fill = new PointCollection(linePts);
+                fill.Add(new Point(linePts[linePts.Count-1].X,ch-PadBottom));
+                fill.Add(new Point(linePts[0].X,ch-PadBottom));
+                Color col=Accent.Color;
+                _canvas.Children.Add(new Polygon { Points=fill,IsHitTestVisible=false,
+                    Fill=new LinearGradientBrush(Color.FromArgb(65,col.R,col.G,col.B),Color.FromArgb(0,col.R,col.G,col.B),90) });
+                if(_liveTempC>=_points[0].TempC && _liveTempC<=_points[_points.Count-1].TempC)
+                {
+                    Point mark=DataToCanvas(_liveTempC,_liveRpm/100.0);
+                    var glow=new Ellipse { Width=22,Height=22,IsHitTestVisible=false,Fill=Accent,Opacity=.2 };
+                    Canvas.SetLeft(glow,mark.X-11);Canvas.SetTop(glow,mark.Y-11);
+                    _canvas.Children.Add(glow);
+                    if (IsVisible && Motion.Enabled && _dragIndex<0)
+                        glow.BeginAnimation(OpacityProperty,Motion.Tween(.62,.2,730));
+                    var dot=new Ellipse { Width=8,Height=8,IsHitTestVisible=false,Fill=Brushes.White,Stroke=Accent,StrokeThickness=2 };
+                    Canvas.SetLeft(dot,mark.X-4);Canvas.SetTop(dot,mark.Y-4);_canvas.Children.Add(dot);
+                }
                 _canvas.Children.Add(new Polyline
                 {
                     Points = linePts,
-                    Stroke = Brushes.White,
+                    Stroke = Accent,
                     StrokeThickness = 2.0,
                     StrokeLineJoin = PenLineJoin.Round
                 });
@@ -222,11 +255,22 @@ namespace Omen8F06Hub.UI.Controls
                     {
                         Width = sz,
                         Height = sz,
-                        Fill = Brushes.White,
-                        Stroke = (_dragIndex == i) ? UiFactory.AccentBlue : UiFactory.FreezeBrush(0x23, 0x23, 0x23),
+                        Fill = (_dragIndex==i)? Accent : UiFactory.BgInnerWell,
+                        Stroke = (_dragIndex == i) ? Brushes.White : Accent,
                         StrokeThickness = 2,
                         Cursor = Cursors.Hand
                     };
+                    node.ToolTip=string.Format("{0} °C    ·    {1} RPM",_points[i].TempC,_points[i].Speed100Rpm*100);
+                    var hover=new ScaleTransform();node.RenderTransform=hover;
+                    node.RenderTransformOrigin=new Point(.5,.5);
+                    node.MouseEnter+=delegate
+                    {
+                        if (!Motion.Enabled) return;
+                        hover.ScaleX=hover.ScaleY=1.28;
+                        hover.BeginAnimation(ScaleTransform.ScaleXProperty,Motion.Tween(1,1.28,150));
+                        hover.BeginAnimation(ScaleTransform.ScaleYProperty,Motion.Tween(1,1.28,150));
+                    };
+                    node.MouseLeave+=delegate { hover.ScaleX=hover.ScaleY=1; };
                     Canvas.SetLeft(node, p.X - sz / 2.0);
                     Canvas.SetTop(node, p.Y - sz / 2.0);
                     _canvas.Children.Add(node);

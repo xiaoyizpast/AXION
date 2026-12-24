@@ -1,12 +1,12 @@
 using System;
 using System.Windows;
 using System.Windows.Controls;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Theme;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
     /// <summary>
     /// 1:1 Windows 11 Fluent 双列卡片风格性能与 9955HX 降压页（对照 OmenXHub Preview/Perf-Full.png）。
@@ -54,8 +54,7 @@ namespace Omen8F06Hub.UI.Pages
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
             PresetProfile p = _coord.Config.GetActivePreset();
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
-            root.Children.Add(UiFactory.CreatePageHeader("性能控制"));
+            StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // ─── Section 1: CPU 与功耗控制 ──────────────────────────────
             root.Children.Add(UiFactory.CreateSectionHeader("\uE950", "CPU 与功耗控制"));
@@ -69,8 +68,8 @@ namespace Omen8F06Hub.UI.Pages
             SelectMode(p.ThermalModeByte);
             modeRight.Children.Add(_modeCombo);
             modeRight.Children.Add(UiFactory.CreateSecondaryButton("应用模式", OnApplyMode));
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uEC4A", "固件热策略模式 (EC 0x95 HPCM)",
-                "切换后自动间隔 300ms 联动下发 GM22/GM29 刷新 NPCF 功耗策略", modeRight));
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uEC4A", "散热模式",
+                "同时更新显卡和处理器的功耗策略", modeRight));
 
             // 2 列功耗墙卡片 (PL1 / PL2 / TPP / 应用按钮)
             Grid pwrGrid = MakeTwoCol();
@@ -90,16 +89,16 @@ namespace Omen8F06Hub.UI.Pages
             _pl2Slider.ValueChanged += delegate { _pl2Text.Text = ((int)_pl2Slider.Value) + " W"; };
             _tppSlider.ValueChanged += delegate { _tppText.Text = ((int)_tppSlider.Value) + " W"; };
 
-            Border cPl1 = MakeSliderCard("\uE945", "CPU 长时功耗墙 PL1", "OSPL · 安全范围 15–105 W", _pl1Slider, _pl1Text, new Thickness(0, 0, 6, 10));
-            Border cPl2 = MakeSliderCard("\uE945", "CPU 瞬时硬锁墙 PL2", "OSPT · 需 ≥ PL1 且 ≤ 105 W", _pl2Slider, _pl2Text, new Thickness(6, 0, 0, 10));
+            Border cPl1 = MakeSliderCard("\uE945", "CPU 持续功耗 · PL1", "范围 15–105 W", _pl1Slider, _pl1Text, new Thickness(0, 0, 6, 10));
+            Border cPl2 = MakeSliderCard("\uE945", "CPU 峰值功耗 · PL2", "需 ≥ PL1 且 ≤ 105 W", _pl2Slider, _pl2Text, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cPl1, 0); Grid.SetColumn(cPl2, 1);
             pwrGrid.Children.Add(cPl1); pwrGrid.Children.Add(cPl2);
             root.Children.Add(pwrGrid);
 
             Grid pwrGrid2 = MakeTwoCol();
-            Border cTpp = MakeSliderCard("\uE7F4", "双烤总功耗预算 TPP", "仅 L7 / L8 生效 · 60–102 W", _tppSlider, _tppText, new Thickness(0, 0, 6, 10));
-            Border cApply = UiFactory.CreateSettingRowCard("\uE73E", "下发功耗墙 (GM29)",
-                "自动钳位校验，严禁下发 0xFF 哨兵", UiFactory.CreatePrimaryButton("应用功耗墙", OnApplyPower), new Thickness(6, 0, 0, 10));
+            Border cTpp = MakeSliderCard("\uE7F4", "整机功耗预算 · TPP", "仅 L7 / L8 生效 · 60–102 W", _tppSlider, _tppText, new Thickness(0, 0, 6, 10));
+            Border cApply = UiFactory.CreateSettingRowCard("\uE73E", "保存功耗限制",
+                "修改当前预设的 PL1、PL2 和 TPP", UiFactory.CreatePrimaryButton("应用限制", OnApplyPower), new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cTpp, 0); Grid.SetColumn(cApply, 1);
             pwrGrid2.Children.Add(cTpp); pwrGrid2.Children.Add(cApply);
             root.Children.Add(pwrGrid2);
@@ -134,7 +133,7 @@ namespace Omen8F06Hub.UI.Pages
             _ecoAcToggle.Click += delegate { _coord.Config.EcoQoS.ThrottleOnAc = (_ecoAcToggle.IsChecked == true); _coord.SaveConfigQuiet(); };
             DockPanel.SetDock(_ecoAcToggle, Dock.Right);
             ecoSubRow.Children.Add(_ecoAcToggle);
-            _ecoStatusText = new TextBlock { Text = "自动限制非前台后台进程功耗", FontSize = 11, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center };
+            _ecoStatusText = new TextBlock { Text = "自动限制非前台后台进程功耗", FontSize = 12, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center };
             ecoSubRow.Children.Add(_ecoStatusText);
             ecoCardSp.Children.Add(ecoSubRow);
             Border cEco = UiFactory.CreateCard(ecoCardSp, new Thickness(6, 0, 0, 10), new Thickness(16, 12, 16, 12));
@@ -144,12 +143,12 @@ namespace Omen8F06Hub.UI.Pages
             root.Children.Add(sysOptGrid);
 
             // ─── Section 2: 9955HX AMD CPPC 精准安全限频 ────────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE9D9", "9955HX AMD CPPC 精准安全限频 (MSR 0xC00102B3)"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE9D9", "处理器频率与能效 · AMD CPPC"));
 
             _cppcToggle = UiFactory.CreateToggle("", p.CppcLimitEnabled);
             StackPanel cppcBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             cppcBtns.Children.Add(_cppcToggle);
-            Button rstCppc = UiFactory.CreateSecondaryButton("恢复满血", delegate
+            Button rstCppc = UiFactory.CreateSecondaryButton("恢复默认", delegate
             {
                 _cppcToggle.IsChecked = false;
                 _cppcMaxSlider.Value = HardwareConstants.CppcHighestPerf;
@@ -163,7 +162,7 @@ namespace Omen8F06Hub.UI.Pages
                 Notify(_coord.ApplyCppcOnly(_cppcToggle.IsChecked == true, HardwareConstants.CppcLowestPerf, (int)_cppcMaxSlider.Value, (int)_cppcEppSlider.Value));
             }));
             root.Children.Add(UiFactory.CreateSettingRowCard("\uEC4A", "启用 CPPC 频率上限与能效偏好",
-                "线性标定 28.65 MHz/格 · 白名单保护绝不写入 Zen 5 P-State 0xC0010064", cppcBtns));
+                "调整频率上限与性能偏好，频率为估算值", cppcBtns));
 
             Grid cppcGrid = MakeTwoCol();
             _cppcMaxSlider = UiFactory.CreateSlider(HardwareConstants.CppcLowestNonlinearPerf, HardwareConstants.CppcHighestPerf, p.CppcMaxPerf, 1);
@@ -174,20 +173,20 @@ namespace Omen8F06Hub.UI.Pages
             _cppcEppSlider.ValueChanged += delegate { _cppcEppText.Text = ((int)_cppcEppSlider.Value).ToString(); };
 
             Border cMax = MakeSliderCard(null, "MaxPerf 频率上限", "76≈2.18GHz · 115≈3.30GHz · 226=满血", _cppcMaxSlider, _cppcMaxText, new Thickness(0, 0, 6, 10));
-            Border cEpp = MakeSliderCard(null, "EPP 能效偏好", "0=满血响应 · 192=省电 · 255=极静空载(~21W)", _cppcEppSlider, _cppcEppText, new Thickness(6, 0, 0, 10));
+            Border cEpp = MakeSliderCard(null, "EPP 能效偏好", "数值越低越偏向性能，越高越偏向节能", _cppcEppSlider, _cppcEppText, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cMax, 0); Grid.SetColumn(cEpp, 1);
             cppcGrid.Children.Add(cMax); cppcGrid.Children.Add(cEpp);
             root.Children.Add(cppcGrid);
 
             // ─── Section 3: 9955HX SMU Curve Optimizer 降压 ─────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE9E9", "9955HX SMU Curve Optimizer 降压（突破 OGH 屏蔽）"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE9E9", "电压调节 · Curve Optimizer"));
 
             CurveOptimizerConfig coCfg = _coord.Config.CurveOptimizer;
             StackPanel coStack = new StackPanel();
             WrapPanel coFlags = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
-            _coEnableToggle = UiFactory.CreateToggle("启用易失性 SMU CO", coCfg.Enabled);
+            _coEnableToggle = UiFactory.CreateToggle("启用电压偏移", coCfg.Enabled);
             _coEnableToggle.Margin = new Thickness(0, 0, 22, 6);
-            _coStartupToggle = UiFactory.CreateToggle("开机自动应用 (带崩溃看门狗)", coCfg.ApplyOnStartup);
+            _coStartupToggle = UiFactory.CreateToggle("启动时应用", coCfg.ApplyOnStartup);
             _coStartupToggle.Margin = new Thickness(0, 0, 22, 6);
             _coPerCoreToggle = UiFactory.CreateToggle("双 CCD 16 核分核模式", coCfg.PerCoreMode);
             coFlags.Children.Add(_coEnableToggle);
@@ -232,7 +231,7 @@ namespace Omen8F06Hub.UI.Pages
             DockPanel.SetDock(coBtns, Dock.Right);
             coFoot.Children.Add(coBtns);
 
-            _coLiveText = new TextBlock { FontSize = 11.5, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 12, 0) };
+            _coLiveText = new TextBlock { FontSize = 12, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 12, 0) };
             coFoot.Children.Add(_coLiveText);
             coStack.Children.Add(coFoot);
 
@@ -249,7 +248,7 @@ namespace Omen8F06Hub.UI.Pages
                 col.Children.Add(new TextBlock
                 {
                     Text = ccd == 0 ? "CCD 0 · 32 MB L3 (核心 0–7)" : "CCD 1 · 32 MB L3 (核心 8–15)",
-                    FontSize = 11.5,
+                    FontSize = 12,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = UiFactory.TextSecondary,
                     Margin = new Thickness(0, 0, 0, 6)
@@ -262,9 +261,9 @@ namespace Omen8F06Hub.UI.Pages
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
-                    TextBlock lb = new TextBlock { Text = "C" + idx, FontSize = 11.5, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center };
+                    TextBlock lb = new TextBlock { Text = "C" + idx, FontSize = 12, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center };
                     Slider sl = UiFactory.CreateSlider(HardwareConstants.CoMinSafeOffset, 0, val, 1);
-                    TextBlock vt = new TextBlock { Text = val.ToString(), FontSize = 11.5, Foreground = UiFactory.TextPrimary, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                    TextBlock vt = new TextBlock { Text = val.ToString(), FontSize = 12, Foreground = UiFactory.TextPrimary, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
                     int cap = idx;
                     sl.ValueChanged += delegate { _coreTexts[cap].Text = ((int)sl.Value).ToString(); };
                     _coreSliders[idx] = sl; _coreTexts[idx] = vt;
@@ -287,10 +286,15 @@ namespace Omen8F06Hub.UI.Pages
             };
         }
 
-        private void OnApplyMode(object sender, RoutedEventArgs e)
+        private async void OnApplyMode(object sender, RoutedEventArgs e)
         {
             ComboBoxItem it = _modeCombo.SelectedItem as ComboBoxItem;
-            if (it != null) Notify(_coord.ApplyThermalModeOnly((ThermalMode)(byte)it.Tag));
+            if (it == null) return;
+            var mode=(ThermalMode)(byte)it.Tag;
+            Button source=(Button)sender;
+            source.IsEnabled=false;
+            try { Notify(await System.Threading.Tasks.Task.Run(delegate { return _coord.ApplyThermalModeOnly(mode); })); }
+            finally { source.IsEnabled=true; }
         }
 
         private void OnApplyPower(object sender, RoutedEventArgs e)
@@ -313,7 +317,7 @@ namespace Omen8F06Hub.UI.Pages
             if (en && minV < HardwareConstants.CoWarnThreshold)
             {
                 if (!UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "较大负压二次确认",
-                    string.Format("即将对 9955HX 下发最深 {0} 的易失性 CO 负压（重启自动清零、不会损伤硬件，但过深可能低载重启）。建议从 -5 起步逐步验证。确认继续？", minV), "确认下发"))
+                    string.Format("即将对 9955HX 下发最深 {0} 的易失性 CO 负压（偏移过大可能导致系统异常重启或数据丢失）。建议从 -5 起步逐步验证。确认继续？", minV), "确认下发"))
                     return;
             }
             CurveOptimizerConfig cfg = _coord.Config.CurveOptimizer;
@@ -345,7 +349,7 @@ namespace Omen8F06Hub.UI.Pages
                 s.SmuVersion, s.CoEnabled ? s.ActiveAllCoreCo.ToString() : "关闭(0)", s.CoCrashGuardTripped ? "已拦截" : "正常");
             _ecoStatusText.Text = _coord.Config.EcoQoS.Enabled
                 ? string.Format("运行中 · 当前已温和限流 {0} 个后台进程", s.EcoQoSThrottledCount)
-                : "限制非前台后台进程性能，显著降低待机发热";
+                : "限制后台进程功耗";
         }
 
         private void SelectPowerPlan(string key)
@@ -403,7 +407,7 @@ namespace Omen8F06Hub.UI.Pages
             hd.Children.Add(val);
             StackPanel left = new StackPanel();
             left.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = UiFactory.TextPrimary });
-            left.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 2, 0, 0) });
+            left.Children.Add(new TextBlock { Text = sub, FontSize = 12, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 2, 0, 0) });
             hd.Children.Add(left);
             sp.Children.Add(hd);
             sp.Children.Add(sl);

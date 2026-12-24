@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -13,26 +14,26 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using Microsoft.Win32;
 
-namespace Omen8F06HubSetup
+namespace AXIONSetup
 {
     internal static class SetupProgram
     {
-        public const string AppName = "OMEN 8F06 Hub";
-        public const string AppVersion = "1.0.0";
+        public const string AppName = "AXION";
+        public const string AppVersion = "1.1.0-rc.2";
         public const string Publisher = "xiaoyizpast (Open Source)";
         public const string RepoUrl = "https://github.com/xiaoyizpast/Omen8F06Hub";
-        public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Omen8F06Hub";
-        public const string AutoStartTaskName = "Omen8F06HubAutoStart";
+        public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AXION";
+        public const string AutoStartTaskName = "AXIONAutoStart";
 
         public static readonly string[][] EmbeddedPayloads = new string[][]
         {
-            new string[] { "Omen8F06Hub.Payload.Omen8F06Hub.exe", "Omen8F06Hub.exe" },
-            new string[] { "Omen8F06Hub.Payload.omen8f06.ico", "omen8f06.ico" },
-            new string[] { "Omen8F06Hub.Payload.README.md", "README.md" },
-            new string[] { "Omen8F06Hub.Payload.DISCLAIMER.md", "DISCLAIMER.md" },
-            new string[] { "Omen8F06Hub.Payload.LICENSE", "LICENSE" },
-            new string[] { "Omen8F06Hub.Payload.OGH_REMOVAL_GUIDE.md", @"docs\OGH_REMOVAL_GUIDE.md" },
-            new string[] { "Omen8F06Hub.Payload.OGH-Cleanup-Tool.ps1", @"scripts\OGH-Cleanup-Tool.ps1" }
+            new string[] { "AXION.Payload.AXION.exe", "AXION.exe" },
+            new string[] { "AXION.Payload.AXION.ico", "AXION.ico" },
+            new string[] { "AXION.Payload.README.md", "README.md" },
+            new string[] { "AXION.Payload.DISCLAIMER.md", "DISCLAIMER.md" },
+            new string[] { "AXION.Payload.LICENSE", "LICENSE" },
+            new string[] { "AXION.Payload.GUIDE.md", @"docs\GUIDE.md" },
+            new string[] { "AXION.Payload.overview.png", @"docs\overview.png" }
         };
 
         [STAThread]
@@ -40,20 +41,11 @@ namespace Omen8F06HubSetup
         {
             bool uninstall = false;
             bool verifyOnly = false;
-            bool previewShot = false;
-            string previewPath = null;
-
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i].Trim().ToLowerInvariant();
                 if (a == "--uninstall" || a == "/uninstall") uninstall = true;
                 else if (a == "--verify-payload") verifyOnly = true;
-                else if (a == "--capture-setup-preview" && i + 1 < args.Length)
-                {
-                    previewShot = true;
-                    previewPath = args[i + 1];
-                    i++;
-                }
             }
 
             if (verifyOnly)
@@ -62,35 +54,9 @@ namespace Omen8F06HubSetup
             }
 
             Application app = new Application();
-            if (previewShot)
-            {
-                try
-                {
-                    SetupWindow w = new SetupWindow(false);
-                    w.ShowInTaskbar = false;
-                    w.Left = -3000;
-                    w.Top = -3000;
-                    w.Show();
-                    w.UpdateLayout();
-                    FrameworkElement fe = w.Content as FrameworkElement;
-                    if (fe != null && fe.ActualWidth > 0 && fe.ActualHeight > 0)
-                    {
-                        System.Windows.Media.Imaging.RenderTargetBitmap rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
-                            (int)fe.ActualWidth, (int)fe.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-                        rtb.Render(fe);
-                        System.Windows.Media.Imaging.PngBitmapEncoder enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
-                        using (FileStream fs = File.Create(previewPath)) enc.Save(fs);
-                    }
-                    w.Close();
-                    return 0;
-                }
-                catch { return 1; }
-            }
-
             if (!IsAdministrator())
             {
-                MessageBox.Show("安装或卸载 OMEN 8F06 Hub 需要管理员权限。", AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("安装或卸载 AXION 需要管理员权限。", AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return 1;
             }
 
@@ -186,7 +152,7 @@ namespace Omen8F06HubSetup
             }
             if (svc)
             {
-                detail = "检测到原版 HPOmenCap 服务处于启用状态，建议安装后使用内置助手停用或卸载原版 OGH。";
+                detail = "HPOmenCap 服务已启用，请避免多个程序同时控扇。";
                 return true;
             }
             return false;
@@ -223,22 +189,53 @@ namespace Omen8F06HubSetup
             }
         }
 
-        public static void StopRunningAppProcesses()
+
+        public static readonly string InstallDir=System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AXION");
+
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        public static extern bool MoveFileEx(string path, string destination, int flags);
+
+        public static void CheckPath(string path)
         {
-            Process[] ps = Process.GetProcessesByName("Omen8F06Hub");
-            for (int i = 0; i < ps.Length; i++)
-            {
-                try { ps[i].Kill(); ps[i].WaitForExit(2000); }
-                catch { }
-                finally { try { ps[i].Dispose(); } catch { } }
-            }
+            if ((Directory.Exists(path) || File.Exists(path)) &&
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint)!=0)
+                throw new IOException("为保护其他目录，拒绝操作链接或重定向路径。");
+        }
+
+        public static void CheckInstallTarget(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !string.Equals(System.IO.Path.GetFullPath(dir),
+                InstallDir,StringComparison.OrdinalIgnoreCase))
+                throw new IOException("仅允许操作 Program Files 下的 AXION 安装目录。");
+            CheckPath(InstallDir);
+            CheckPath(System.IO.Path.Combine(InstallDir,"docs"));
+            foreach (var entry in EmbeddedPayloads) CheckPath(System.IO.Path.Combine(InstallDir,entry[1]));
+            CheckPath(System.IO.Path.Combine(InstallDir,"Uninstall.exe"));
+        }
+
+        public static void EnsureAppClosed()
+        {
+            var legacy=Process.GetProcessesByName("Omen8F06Hub");
+            foreach (var p in legacy) p.Dispose();
+            if (legacy.Length!=0) throw new InvalidOperationException("请先从托盘正常退出旧版 OMEN 8F06 Hub。");
+            var running=Process.GetProcessesByName("AXION");
+            foreach (var p in running) p.Dispose();
+            if (running.Length!=0)
+                throw new InvalidOperationException("请从托盘退出 AXION，等待风扇交还固件后重试。");
+        }
+
+        public static void RemoveIfEmpty(string path)
+        {
+            CheckPath(path);
+            if (Directory.Exists(path) && Directory.GetFileSystemEntries(path).Length==0) Directory.Delete(path);
         }
 
         public static int RunHidden(string file, string args)
         {
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo(file, args)
+                ProcessStartInfo psi = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,file), args)
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true
@@ -265,10 +262,7 @@ namespace Omen8F06HubSetup
         private CheckBox _chkStartMenu;
         private CheckBox _chkAutoStart;
         private CheckBox _chkLaunchAfter;
-        private CheckBox _chkOpenOghHelper;
-        private CheckBox _chkRemoveUserData;
         private Button _primaryBtn;
-        private Button _oghGuideBtn;
         private ProgressBar _progress;
         private TextBlock _statusText;
         private string _installedDir = "";
@@ -276,7 +270,7 @@ namespace Omen8F06HubSetup
         public SetupWindow(bool isUninstall)
         {
             _isUninstall = isUninstall;
-            Title = isUninstall ? "卸载 OMEN 8F06 Hub" : ("OMEN 8F06 Hub 安装向导 v" + SetupProgram.AppVersion);
+            Title = isUninstall ? "卸载 AXION" : ("AXION 安装向导 v" + SetupProgram.AppVersion);
             Width = 680;
             Height = isUninstall ? 400 : 680;
             ResizeMode = ResizeMode.NoResize;
@@ -307,12 +301,12 @@ namespace Omen8F06HubSetup
 
             // 头部品牌区
             StackPanel hdr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
-            hdr.Children.Add(BuildOmenLogo());
+            hdr.Children.Add(BuildAxionLogo());
             StackPanel titles = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            titles.Children.Add(new TextBlock { Text = "OMEN 8F06 Hub 安装向导", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+            titles.Children.Add(new TextBlock { Text = "AXION 安装向导", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
             titles.Children.Add(new TextBlock
             {
-                Text = "v" + SetupProgram.AppVersion + " · 专为 HP HyperX OMEN 16 (Board 8F06 · 9955HX + RTX 5060) 定制",
+                Text = "v" + SetupProgram.AppVersion + " · 当前适配 HP OMEN 16   /   8F06   ·   9955HX + RTX 5060",
                 FontSize = 11.5, Foreground = Freeze(0xA8, 0xA8, 0xA8), Margin = new Thickness(0, 2, 0, 0)
             });
             hdr.Children.Add(titles);
@@ -334,16 +328,18 @@ namespace Omen8F06HubSetup
                 };
                 oghCard.Child = new TextBlock
                 {
-                    Text = "检测到原版 OGH：" + oghMsg + " 安装包已内置安全停用/卸载助手。",
+                    Text = oghMsg + " 安装不会更改其他程序。",
                     FontSize = 11.5, Foreground = Freeze(0xFB, 0xBF, 0x24), TextWrapping = TextWrapping.Wrap
                 };
                 root.Children.Add(oghCard);
             }
 
             // 醒目免责声明框
-            root.Children.Add(new TextBlock { Text = "使用前必读：非官方免责声明与适用机型限定", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 6) });
-            string disclaimer = SetupProgram.ReadEmbeddedText("Omen8F06Hub.Payload.DISCLAIMER.md");
+            root.Children.Add(new TextBlock { Text = "适用机型与风险说明", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 6) });
+            string disclaimer = SetupProgram.ReadEmbeddedText("AXION.Payload.DISCLAIMER.md");
             if (string.IsNullOrEmpty(disclaimer)) disclaimer = "本软件为第三方开源工具，仅面向 HP OMEN 16 (8F06)，使用风险自担。";
+            disclaimer=Regex.Replace(disclaimer.Replace("**","").Replace("\x60",""),@"(?m)^#+\s*","");
+            disclaimer=Regex.Replace(disclaimer,@"\[([^\]]+)\]\([^)]+\)","$1");
             TextBox discBox = new TextBox
             {
                 Text = disclaimer,
@@ -363,7 +359,7 @@ namespace Omen8F06HubSetup
 
             _acceptDisclaimer = new CheckBox
             {
-                Content = "我已阅读并知晓：本软件非 HP 官方软件，仅针对 8F06 主板，硬件控制风险由本人自行承担",
+                Content = "我已阅读并理解风险，确认 AXION 为第三方软件，目前仅适配 8F06 主板。",
                 Foreground = Freeze(0x60, 0xCD, 0xFF),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
@@ -376,15 +372,10 @@ namespace Omen8F06HubSetup
             // 安装目录
             root.Children.Add(new TextBlock { Text = "安装目录", FontSize = 12, Foreground = Freeze(0xC5, 0xC5, 0xC5), Margin = new Thickness(0, 0, 0, 5) });
             DockPanel dirRow = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-            Button browse = MakeBtn("浏览...", false, OnBrowseDir);
-            browse.Margin = new Thickness(8, 0, 0, 0);
-            DockPanel.SetDock(browse, Dock.Right);
-            dirRow.Children.Add(browse);
-
-            string defaultDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Omen8F06Hub");
+            string defaultDir = SetupProgram.InstallDir;
             _pathBox = new TextBox
             {
-                Text = defaultDir,
+                Text = defaultDir, IsReadOnly = true,
                 Height = 32,
                 Background = Freeze(0x2C, 0x2C, 0x2C),
                 Foreground = Brushes.White,
@@ -405,16 +396,13 @@ namespace Omen8F06HubSetup
 
             _chkDesktop = MakeChk("创建桌面管理员快捷方式", true);
             _chkStartMenu = MakeChk("创建开始菜单与卸载入口", true);
-            _chkAutoStart = MakeChk("创建开机免 UAC 静默自启任务", false);
+            _chkAutoStart = MakeChk("登录后以管理员权限启动到托盘", false);
             _chkLaunchAfter = MakeChk("安装完成后立即启动控制台", true);
-            _chkOpenOghHelper = MakeChk("安装完成后打开原版 OGH 处理助手", hasOgh);
 
             Place(optGrid, _chkDesktop, 0, 0);
             Place(optGrid, _chkStartMenu, 0, 1);
             Place(optGrid, _chkAutoStart, 1, 0);
             Place(optGrid, _chkLaunchAfter, 1, 1);
-            Place(optGrid, _chkOpenOghHelper, 2, 0);
-            Grid.SetColumnSpan(_chkOpenOghHelper, 2);
             root.Children.Add(optGrid);
 
             _progress = new ProgressBar { Height = 6, Maximum = 100, Value = 0, Background = Freeze(0x32, 0x32, 0x32), Foreground = Freeze(0x60, 0xCD, 0xFF), BorderThickness = new Thickness(0), Margin = new Thickness(0, 0, 0, 6) };
@@ -434,9 +422,6 @@ namespace Omen8F06HubSetup
             DockPanel.SetDock(rightBtns, Dock.Right);
             foot.Children.Add(rightBtns);
 
-            _oghGuideBtn = MakeBtn("查看原版 OGH 卸载指南", false, OnOpenOghGuidePreview);
-            _oghGuideBtn.HorizontalAlignment = HorizontalAlignment.Left;
-            foot.Children.Add(_oghGuideBtn);
             root.Children.Add(foot);
 
             Content = new Border { Background = Freeze(0x1C, 0x1C, 0x1C), Child = root };
@@ -446,14 +431,14 @@ namespace Omen8F06HubSetup
         {
             StackPanel root = new StackPanel { Margin = new Thickness(24, 22, 24, 20) };
             StackPanel hdr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) };
-            hdr.Children.Add(BuildOmenLogo());
+            hdr.Children.Add(BuildAxionLogo());
             StackPanel titles = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            titles.Children.Add(new TextBlock { Text = "卸载 OMEN 8F06 Hub", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
-            titles.Children.Add(new TextBlock { Text = "将停止后台守护、移除快捷方式与开机计划任务，并恢复 BIOS 自动风扇", FontSize = 12, Foreground = Freeze(0xA8, 0xA8, 0xA8), Margin = new Thickness(0, 3, 0, 0) });
+            titles.Children.Add(new TextBlock { Text = "卸载 AXION", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+            titles.Children.Add(new TextBlock { Text = "请先从托盘退出。卸载时保留个人配置、日志与驱动。", FontSize = 12, Foreground = Freeze(0xA8, 0xA8, 0xA8), Margin = new Thickness(0, 3, 0, 0) });
             hdr.Children.Add(titles);
             root.Children.Add(hdr);
 
-            string curDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            string curDir = SetupProgram.InstallDir;
             try
             {
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(SetupProgram.UninstallRegPath))
@@ -474,13 +459,10 @@ namespace Omen8F06HubSetup
                 FontSize = 12, Foreground = Freeze(0xD0, 0xD0, 0xD0), Margin = new Thickness(0, 0, 0, 12), TextWrapping = TextWrapping.Wrap
             });
 
-            _chkRemoveUserData = MakeChk("同时删除用户配置与审计日志 (%LOCALAPPDATA%\\Omen8F06Hub)", false);
-            _chkRemoveUserData.Margin = new Thickness(0, 0, 0, 16);
-            root.Children.Add(_chkRemoveUserData);
 
             _progress = new ProgressBar { Height = 6, Maximum = 100, Value = 0, Background = Freeze(0x32, 0x32, 0x32), Foreground = Freeze(0xEF, 0x44, 0x44), BorderThickness = new Thickness(0), Margin = new Thickness(0, 0, 0, 8) };
             root.Children.Add(_progress);
-            _statusText = new TextBlock { Text = "点击「确认卸载」以彻底移除 OMEN 8F06 Hub（不会删除 PawnIO 驱动）。", FontSize = 11.5, Foreground = Freeze(0xA0, 0xA0, 0xA0), Margin = new Thickness(0, 0, 0, 20) };
+            _statusText = new TextBlock { Text = "点击「确认卸载」以移除 AXION（不会删除 PawnIO 驱动）。", FontSize = 11.5, Foreground = Freeze(0xA0, 0xA0, 0xA0), Margin = new Thickness(0, 0, 0, 20) };
             root.Children.Add(_statusText);
 
             StackPanel rightBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -496,36 +478,6 @@ namespace Omen8F06HubSetup
             Content = new Border { Background = Freeze(0x1C, 0x1C, 0x1C), Child = root };
         }
 
-        private void OnBrowseDir(object sender, RoutedEventArgs e)
-        {
-            using (System.Windows.Forms.FolderBrowserDialog dlg = new System.Windows.Forms.FolderBrowserDialog())
-            {
-                dlg.Description = "选择 OMEN 8F06 Hub 安装目录";
-                dlg.SelectedPath = _pathBox.Text;
-                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
-                {
-                    string sel = dlg.SelectedPath;
-                    if (!sel.EndsWith("Omen8F06Hub", StringComparison.OrdinalIgnoreCase))
-                        sel = System.IO.Path.Combine(sel, "Omen8F06Hub");
-                    _pathBox.Text = sel;
-                }
-            }
-        }
-
-        private void OnOpenOghGuidePreview(object sender, RoutedEventArgs e)
-        {
-            try
-            {
-                string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "OMEN8F06_OGH_Removal_Guide.md");
-                SetupProgram.ExtractResource("Omen8F06Hub.Payload.OGH_REMOVAL_GUIDE.md", tmp);
-                Process.Start(new ProcessStartInfo("notepad.exe", "\"" + tmp + "\"") { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("打开指南失败: " + ex.Message, SetupProgram.AppName);
-            }
-        }
-
         private void OnInstallClick(object sender, RoutedEventArgs e)
         {
             string targetDir = (_pathBox.Text ?? "").Trim().TrimEnd('\\');
@@ -538,12 +490,13 @@ namespace Omen8F06HubSetup
             _primaryBtn.IsEnabled = false;
             try
             {
-                _statusText.Text = "正在停止旧版后台进程...";
+                _statusText.Text = "正在检查后台进程...";
                 _progress.Value = 15;
-                SetupProgram.StopRunningAppProcesses();
+                SetupProgram.EnsureAppClosed();
+                SetupProgram.CheckInstallTarget(targetDir);
 
                 if (!Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir);
-                _statusText.Text = "正在释放核心程序、图标与原版 OGH 卸载助手...";
+                _statusText.Text = "正在释放核心程序、图标与说明文件...";
                 _progress.Value = 40;
 
                 for (int i = 0; i < SetupProgram.EmbeddedPayloads.Length; i++)
@@ -558,9 +511,7 @@ namespace Omen8F06HubSetup
                 if (!string.Equals(selfExe, uninstExe, StringComparison.OrdinalIgnoreCase))
                     File.Copy(selfExe, uninstExe, true);
 
-                string mainExe = System.IO.Path.Combine(targetDir, "Omen8F06Hub.exe");
-                string oghScript = System.IO.Path.Combine(targetDir, @"scripts\OGH-Cleanup-Tool.ps1");
-                string oghGuide = System.IO.Path.Combine(targetDir, @"docs\OGH_REMOVAL_GUIDE.md");
+                string mainExe = System.IO.Path.Combine(targetDir, "AXION.exe");
                 string iconLoc = mainExe + ",0";
 
                 _statusText.Text = "正在创建快捷方式与控制面板卸载项...";
@@ -568,18 +519,17 @@ namespace Omen8F06HubSetup
 
                 if (_chkDesktop.IsChecked == true)
                 {
-                    string desktopLnk = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OMEN 8F06 Hub.lnk");
-                    SetupProgram.CreateShortcut(desktopLnk, mainExe, "--wait-single-instance --unlock-live", targetDir, iconLoc, "OMEN 8F06 Hub 性能控制台 (管理员实机)", true);
+                    string desktopLnk = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AXION.lnk");
+                    SetupProgram.CreateShortcut(desktopLnk, mainExe, "--wait-single-instance --unlock-live", targetDir, iconLoc, "AXION 性能控制台 (管理员实机)", true);
                 }
 
                 if (_chkStartMenu.IsChecked == true)
                 {
-                    string smDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "OMEN 8F06 Hub");
+                    string smDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "AXION");
+                    SetupProgram.CheckPath(smDir);
                     if (!Directory.Exists(smDir)) Directory.CreateDirectory(smDir);
-                    SetupProgram.CreateShortcut(System.IO.Path.Combine(smDir, "OMEN 8F06 Hub.lnk"), mainExe, "--wait-single-instance --unlock-live", targetDir, iconLoc, "启动 OMEN 8F06 Hub 控制台", true);
-                    SetupProgram.CreateShortcut(System.IO.Path.Combine(smDir, "原版 OGH 停用与卸载助手.lnk"), "powershell.exe",
-                        "-NoProfile -ExecutionPolicy Bypass -File \"" + oghScript + "\"", targetDir, "shell32.dll,31", "安全停用或卸载原版 OMEN Gaming Hub", true);
-                    SetupProgram.CreateShortcut(System.IO.Path.Combine(smDir, "卸载 OMEN 8F06 Hub.lnk"), uninstExe, "--uninstall", targetDir, iconLoc, "卸载 OMEN 8F06 Hub", true);
+                    SetupProgram.CreateShortcut(System.IO.Path.Combine(smDir, "AXION.lnk"), mainExe, "--wait-single-instance --unlock-live", targetDir, iconLoc, "启动 AXION 控制台", true);
+                    SetupProgram.CreateShortcut(System.IO.Path.Combine(smDir, "卸载 AXION.lnk"), uninstExe, "--uninstall", targetDir, iconLoc, "卸载 AXION", true);
                 }
 
                 // 写入控制面板 / Win11 已安装应用卸载注册表
@@ -599,24 +549,15 @@ namespace Omen8F06HubSetup
 
                 if (_chkAutoStart.IsChecked == true)
                 {
-                    _statusText.Text = "正在创建开机免 UAC 静默自启计划任务...";
+                    _statusText.Text = "正在创建 AXION 登录任务...";
                     _progress.Value = 85;
                     string taskArgs = string.Format("/Create /TN {0} /TR \"\\\"{1}\\\" --tray --unlock-live\" /SC ONLOGON /RL HIGHEST /F",
                         SetupProgram.AutoStartTaskName, mainExe);
-                    SetupProgram.RunHidden("schtasks.exe", taskArgs);
+                    if (SetupProgram.RunHidden("schtasks.exe", taskArgs)!=0) throw new IOException("文件已部署，但创建计划任务失败。");
                 }
 
                 _progress.Value = 100;
                 _statusText.Text = "安装成功！文件已部署至 " + targetDir;
-
-                if (_chkOpenOghHelper.IsChecked == true && File.Exists(oghScript))
-                {
-                    Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + oghScript + "\"")
-                    {
-                        UseShellExecute = true,
-                        Verb = "runas"
-                    });
-                }
 
                 if (_chkLaunchAfter.IsChecked == true && File.Exists(mainExe))
                 {
@@ -628,10 +569,10 @@ namespace Omen8F06HubSetup
                 }
 
                 MessageBox.Show(
-                    "OMEN 8F06 Hub v" + SetupProgram.AppVersion + " 安装完成！\n\n" +
+                    "AXION v" + SetupProgram.AppVersion + " 安装完成！\n\n" +
                     "• 安装路径：" + targetDir + "\n" +
                     "• 控制面板/Windows 设置「已安装的应用」中随时可标准卸载\n" +
-                    "• 原版 OGH 处理指南位于：" + oghGuide,
+                    "• 安装目录的 docs 文件夹内包含使用说明。",
                     SetupProgram.AppName, MessageBoxButton.OK, MessageBoxImage.Information);
                 Close();
             }
@@ -648,37 +589,43 @@ namespace Omen8F06HubSetup
             _primaryBtn.IsEnabled = false;
             try
             {
-                _statusText.Text = "正在停止后台守护并清理计划任务...";
+                _statusText.Text = "正在检查后台守护并清理计划任务...";
                 _progress.Value = 30;
-                SetupProgram.StopRunningAppProcesses();
+                SetupProgram.EnsureAppClosed();
+                SetupProgram.CheckInstallTarget(_installedDir);
+                if (!File.Exists(System.IO.Path.Combine(_installedDir,"AXION.exe"))) throw new IOException("未找到本产品的安装文件。");
                 SetupProgram.RunHidden("schtasks.exe", "/Delete /TN " + SetupProgram.AutoStartTaskName + " /F");
 
                 _statusText.Text = "正在移除快捷方式与卸载注册表项...";
                 _progress.Value = 60;
-                string desktopLnk = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OMEN 8F06 Hub.lnk");
+                string desktopLnk = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AXION.lnk");
                 try { if (File.Exists(desktopLnk)) File.Delete(desktopLnk); } catch { }
-                string smDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "OMEN 8F06 Hub");
-                try { if (Directory.Exists(smDir)) Directory.Delete(smDir, true); } catch { }
-                try { Registry.LocalMachine.DeleteSubKeyTree(SetupProgram.UninstallRegPath, false); } catch { }
+                string smDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "AXION");
 
-                if (_chkRemoveUserData != null && _chkRemoveUserData.IsChecked == true)
+                SetupProgram.CheckPath(smDir);
+                if (Directory.Exists(smDir))
                 {
-                    string userDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omen8F06Hub");
-                    try { if (Directory.Exists(userDir)) Directory.Delete(userDir, true); } catch { }
+                    File.Delete(System.IO.Path.Combine(smDir,"AXION.lnk"));
+                    File.Delete(System.IO.Path.Combine(smDir,"卸载 AXION.lnk"));
+                    SetupProgram.RemoveIfEmpty(smDir);
                 }
-
-                // 安全自删安装目录（仅当目录内确实存在 Omen8F06Hub.exe 且名称含 Omen8F06Hub）
-                if (!string.IsNullOrEmpty(_installedDir)
-                    && _installedDir.IndexOf("Omen8F06Hub", StringComparison.OrdinalIgnoreCase) >= 0
-                    && File.Exists(System.IO.Path.Combine(_installedDir, "Omen8F06Hub.exe")))
+                foreach (var item in SetupProgram.EmbeddedPayloads)
+                    File.Delete(System.IO.Path.Combine(_installedDir,item[1]));
+                SetupProgram.RemoveIfEmpty(System.IO.Path.Combine(_installedDir,"docs"));
+                string uninstaller=System.IO.Path.Combine(_installedDir,"Uninstall.exe");
+                string note="";
+                if (string.Equals(Process.GetCurrentProcess().MainModule.FileName,uninstaller,StringComparison.OrdinalIgnoreCase))
                 {
-                    string cmd = "/c ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"" + _installedDir + "\"";
-                    Process.Start(new ProcessStartInfo("cmd.exe", cmd) { WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true });
+                    note = SetupProgram.MoveFileEx(uninstaller,null,4) ?
+                        "重启后系统将清理卸载器。" : "请在关闭窗口后手动移除 Uninstall.exe。";
                 }
+                else File.Delete(uninstaller);
+                SetupProgram.RemoveIfEmpty(_installedDir);
+                Registry.LocalMachine.DeleteSubKey(SetupProgram.UninstallRegPath,false);
 
                 _progress.Value = 100;
                 _statusText.Text = "卸载完成。";
-                MessageBox.Show("OMEN 8F06 Hub 已成功卸载。", SetupProgram.AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("AXION 已卸载。"+note, SetupProgram.AppName, MessageBoxButton.OK, MessageBoxImage.Information);
                 Close();
             }
             catch (Exception ex)
@@ -688,19 +635,15 @@ namespace Omen8F06HubSetup
             }
         }
 
-        private static Viewbox BuildOmenLogo()
+        private static Image BuildAxionLogo()
         {
-            Viewbox vb = new Viewbox { Width = 38, Height = 38 };
-            Canvas cv = new Canvas { Width = 100, Height = 100 };
-            LinearGradientBrush grad = new LinearGradientBrush { StartPoint = new Point(0, 0.79), EndPoint = new Point(0.98, 0.39) };
-            grad.GradientStops.Add(new GradientStop(Color.FromRgb(0xFF, 0x55, 0xE1), 0.0));
-            grad.GradientStops.Add(new GradientStop(Color.FromRgb(0xFF, 0x04, 0x02), 0.46));
-            grad.GradientStops.Add(new GradientStop(Color.FromRgb(0xFF, 0xB4, 0x02), 1.0));
-            grad.Freeze();
-            cv.Children.Add(new System.Windows.Shapes.Path { Fill = grad, Data = Geometry.Parse("M 3 47 L 50 3 L 97 47 L 70 47 L 50 30 L 30 47 Z") });
-            cv.Children.Add(new System.Windows.Shapes.Path { Fill = grad, Data = Geometry.Parse("M 3 53 L 50 97 L 97 53 L 70 53 L 50 70 L 30 53 Z") });
-            vb.Child = cv;
-            return vb;
+            using (var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("AXION.Payload.AXION.ico"))
+            {
+                var decoder=new System.Windows.Media.Imaging.IconBitmapDecoder(stream,
+                    System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+                    System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                return new Image { Width=44, Height=44, Source=decoder.Frames[decoder.Frames.Count-1] };
+            }
         }
 
         private static CheckBox MakeChk(string text, bool isChecked)

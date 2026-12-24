@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Security.Principal;
 using System.Threading;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
+using AXION.Hardware;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 8F06 性能控制台核心协调中枢：
@@ -22,6 +22,39 @@ namespace Omen8F06Hub.Services
         private readonly PawnIoHal _pawnIo = new PawnIoHal();
         private readonly NvmlGpuClient _nvml = new NvmlGpuClient();
         private readonly SystemTelemetryClient _sys = new SystemTelemetryClient();
+        private volatile bool _boost;
+        public bool IsBoostActive { get { return _boost; } }
+        private ThermalWatchdog _guard;
+        private volatile bool _suspended;
+        private bool _liveReady;
+        private bool _guardFailed;
+        private int _failedFanCycles;
+        private int _healthyCycles;
+        public event Action<string> SessionAborted;
+        public bool GuardHealthy { get { return !_guardFailed && _guard != null && _guard.Healthy; } }
+        public string GuardStatus
+        {
+            get
+            {
+                if (IsSimulationMode) return "模拟模式 · 未接管";
+                if (_guardFailed || !GuardHealthy) return "保护暂停";
+                if (_suspended) return "等待唤醒校验";
+                if (Latest.CpuTempC <= 0 || !string.IsNullOrEmpty(_fanError)) return "读数或控制异常";
+                return "守护中 · 每秒检测";
+            }
+        }
+
+        private readonly FanReadback _readback = new FanReadback();
+        private int _freshCpu, _freshGpu;
+        private int _suspendedTicks;
+        private readonly System.Diagnostics.Stopwatch _fanAge = new System.Diagnostics.Stopwatch();
+        internal static bool FanSampleCurrent(long elapsedMs)
+        {
+            return elapsedMs>=0 && elapsedMs<=5000;
+        }
+        private bool _sensorHold;
+        private int _fanRevision;
+        public int FanRevision { get { return _fanRevision; } }
         private readonly FanCurveEngine _fanEngine = new FanCurveEngine();
         private readonly CurveOptimizerManager _coManager;
         private readonly CleanCreekController _cleanCreek;
@@ -33,6 +66,40 @@ namespace Omen8F06Hub.Services
         private readonly LocalApiService _localApi;
 
         private AppConfig _config;
+        private readonly AppConfig _storage;
+        public bool Advanced { get; private set; }
+        private static HardwareOpResult AdvancedOnly()
+        {
+            return HardwareOpResult.Fail("请先在设置中阅读警告并启用高级模式");
+        }
+
+        // The active session keeps its current permissions until the replacement starts.
+        internal bool RestartForAccess(bool enabled, bool agreed, Action launch)
+        {
+            if (_isolated || enabled == Advanced || (enabled && !agreed)) return false;
+            return TryRestart(delegate
+            {
+                bool old = _storage.AdvancedModeEnabled;
+                int version = _storage.AcceptedWarningVersion;
+                if (!Advanced) _storage.MergeStandard(_config);
+                _storage.AdvancedModeEnabled = enabled;
+                _storage.AcceptedWarningVersion = enabled ? AppConfig.ConsentRevision : 0;
+                string error;
+                try
+                {
+                    if (!ConfigStore.Save(_storage, out error, IsSimulationMode))
+                        throw new InvalidOperationException("未能保存模式设置。" + error);
+                    launch();
+                }
+                catch
+                {
+                    _storage.AdvancedModeEnabled = old;
+                    _storage.AcceptedWarningVersion = version;
+                    ConfigStore.Save(_storage, out error, IsSimulationMode);
+                    throw;
+                }
+            });
+        }
         private TelemetrySnapshot _latest = new TelemetrySnapshot();
         private List<DiskDriveInfo> _cachedDrives = new List<DiskDriveInfo>();
         private string _cachedResolution = "";
@@ -40,7 +107,61 @@ namespace Omen8F06Hub.Services
         private int _simGpuClockLimitMhz = 0;
         private Timer _loopTimer;
         private int _tickCounter;
-        private bool _disposed;
+        private volatile bool _disposed;
+        private readonly object _commands = new object();
+        private readonly bool _isolated;
+        private readonly bool _boardVerified;
+        private bool _simWinLock;
+        public System.Windows.Threading.Dispatcher UiDispatcher { private get; set; }
+        private bool _fanReleasedForRestart;
+        public bool TryRestart(Action launch)
+        {
+            lock (_commands)
+            {
+                if (_cleanCreek.IsActive)
+                {
+                    RaiseNotice("请先停止除尘，再切换模式",AlertSeverity.Warning);
+                    return false;
+                }
+                if (_disposed) return false;
+                // Serialize the handoff with telemetry, automation and preset writes.
+                if (!IsSimulationMode && ((_guard!=null && _guard.OwnsFan) || !_lastFamcAuto || _lastSentFanCpu100 > 0 ||
+                    _lastSentFanGpu100 > 0 || !string.IsNullOrEmpty(_fanError)))
+                {
+                    var result = ReleaseFan();
+                    _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
+                    if (!result.Success)
+                    {
+                        RaiseNotice("风扇控制未能交还 BIOS，已取消切换。" + result.UserMessage, AlertSeverity.Danger);
+                        return false;
+                    }
+                    _lastFamcAuto = true;
+                }
+                launch(); // On cancellation the current coordinator is still usable.
+                _fanReleasedForRestart = true;
+                Dispose();
+                return true;
+            }
+        }
+        private string _fanError = "";
+        private int _queued;
+        private DateTime _lastIrCheck = DateTime.MinValue;
+        private DateTime _lastSlowSample = DateTime.MinValue;
+        private int _loopBusy;
+        private int _lastHistorySecond = -1;
+        public string ModeDescription
+        {
+            get { return _isolated || _forceSimByCli ? "模拟预览，硬件写入已禁用" :
+                !_boardVerified ? "未确认 8F06 主板，已禁用实机控制" :
+                !_isAdmin ? "标准权限，当前使用模拟配置" :
+                IsSimulationMode ? "模拟模式，配置独立保存" : "8F06 · 实机模式"; }
+        }
+        public static bool IsSupportedBoard(string value)
+        {
+            return value != null && string.Equals(value.Trim(), HardwareConstants.ExpectedBoardId, StringComparison.OrdinalIgnoreCase);
+        }
+        public bool BoardVerified { get { return _boardVerified; } }
+        public bool Isolated { get { return _isolated; } }
         private bool _isAdmin;
         private bool _forceSimByCli;
         private bool _lastPowerOnline;
@@ -99,8 +220,10 @@ namespace Omen8F06Hub.Services
         public AppConfig Config { get { return _config; } }
         public TelemetrySnapshot Latest { get { lock (_stateLock) { return _latest; } } }
         public TelemetryHistory History { get { return _history; } }
+        public string LightingStatus { get { return _lighting.Status; } }
+        public bool LightingWriteFault { get { return _lighting.WriteFault; } }
         public bool IsAdministrator { get { return _isAdmin; } }
-        public bool IsSimulationMode { get { return _forceSimByCli || !_isAdmin || (_config != null && _config.ForceSimulationMode); } }
+        public bool IsSimulationMode { get { return _forceSimByCli || _isolated || !_boardVerified || !_isAdmin || (_config != null && _config.ForceSimulationMode); } }
         public CurveOptimizerManager CoManager { get { return _coManager; } }
         public CleanCreekController CleanCreek { get { return _cleanCreek; } }
         public OmenKeyAndHooks Hooks { get { return _hooks; } }
@@ -109,12 +232,29 @@ namespace Omen8F06Hub.Services
         public LocalApiService LocalApi { get { return _localApi; } }
         public List<CcdInfo> CpuCcdTopology { get; private set; }
 
-        public HardwareCoordinator(AppConfig config, bool forceSimulationCli)
+        public HardwareCoordinator(AppConfig config, bool forceSimulationCli, bool isolated = false, bool loadSimulationProfile = false)
         {
             _config = config ?? new AppConfig();
             _forceSimByCli = forceSimulationCli;
             _isAdmin = CheckIsAdministrator();
-            _coManager = new CurveOptimizerManager(_pawnIo);
+            _isolated = isolated;
+            if (!isolated)
+            {
+                _cachedEnv = _sys.ReadEnvironmentConflicts();
+                _boardVerified = IsSupportedBoard(_cachedEnv.BoardProduct);
+            }
+            if (IsSimulationMode && loadSimulationProfile)
+            {
+                _config = ConfigStore.Load(true);
+                _config.ForceSimulationMode = true;
+            }
+            _config.WinLockEnabled = false;
+            _config.RestoreAutoFanOnExit = true;
+            _storage = _config;
+            Advanced = _storage.HasAdvancedAccess();
+            if (!Advanced) _config = _storage.StandardCopy();
+            _simWinLock = _config.WinLockEnabled;
+            _coManager = new CurveOptimizerManager(_pawnIo, IsSimulationMode);
             _cleanCreek = new CleanCreekController(_wmi);
             _lighting = new LightingController(_wmi);
             _lighting.FrameRendered += delegate(string[] hex4)
@@ -140,20 +280,17 @@ namespace Omen8F06Hub.Services
 
         public void Initialize()
         {
-            AppLogger.Info("CORE", string.Format("正在初始化 Omen8F06Hub 协调器 | Admin={0} | 模拟模式={1}",
+            AppLogger.Info("CORE", string.Format("正在初始化 AXION 协调器 | Admin={0} | 模拟模式={1}",
                 _isAdmin, IsSimulationMode));
 
-            // 无论是否管理员，NVML 只读遥测与环境检查均可安全运行
-            _nvml.Initialize();
-            _cachedEnv = _sys.ReadEnvironmentConflicts();
-            BatteryTelemetry bt = _sys.ReadBattery();
-            _lastPowerOnline = bt.PowerOnline;
+            if (!IsSimulationMode) _nvml.Initialize();
+            _lastPowerOnline = _isolated || _sys.ReadBattery().PowerOnline;
             _lastAppliedHpcmByte = _config.GetActivePreset().ThermalModeByte;
             _forceWmiRefresh = true;
 
             if (!IsSimulationMode)
             {
-                _wmi.Initialize();
+                if (!_wmi.Initialize()) throw new InvalidOperationException("无法连接 HP BIOS WMI，未启用设备控制。");
                 _pawnIo.InitializeAll();
                 _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
                 GraphicsMode gm;
@@ -164,9 +301,32 @@ namespace Omen8F06Hub.Services
                     _cachedDState = gpr.DState;
                     _cachedGpst = gpr.Gpst;
                 }
+                // First read is strictly observational. Do not start auto actions before preflight.
+                PollCore(false);
+                if (!ValidPreflight(Latest,_freshCpu,_freshGpu))
+                {
+                    Thread.Sleep(350);
+                    _forceWmiRefresh=true;
+                    PollCore(false);
+                }
+                if (!ValidPreflight(Latest,_freshCpu,_freshGpu))
+                {
+                    AppLogger.Warn("GUARD",string.Format("实机预检未通过 · CPU {0}°C GPU {1}°C · {2} · 风扇 {3}/{4} RPM",
+                        Latest.CpuTempC,Latest.GpuTempC,Latest.CurrentGraphicsMode,_freshCpu,_freshGpu));
+                    throw new InvalidOperationException("温度或双风扇读数无效，实机接管已取消。请检查传感器和 HP WMI。");
+                }
+                _guard=ThermalWatchdog.Start(false);
+                _wmi.SessionRevoked=delegate { return _guard.Tripped || (_disposed && _fanReleasedForRestart); };
+                _liveReady=true;
+                _guard.Pulse();
+                AppLogger.Audit("GUARD",string.Format("实机预检通过 · 8F06 · 守护 PID {0} · CPU {1}°C GPU {2}°C IR {3}°C · 风扇 {4}/{5} RPM · WinLock={6} · Advanced={7}",
+                    _guard.WorkerId,Latest.CpuTempC,Latest.GpuTempC,Latest.IrTempC,_freshCpu,_freshGpu,_hooks.IsWinLocked,Advanced));
                 // 开机 CO 安全检查（若上次异常中断会自动拦截）
-                HardwareOpResult coInit = _coManager.ApplyStartupIfAllowed(_config.CurveOptimizer, false);
-                if (!coInit.Success) RaiseNotice(coInit.UserMessage, AlertSeverity.Warning);
+                if (Advanced)
+                {
+                    HardwareOpResult coInit = _coManager.ApplyStartupIfAllowed(_config.CurveOptimizer, false);
+                    if (!coInit.Success) RaiseNotice(coInit.UserMessage, AlertSeverity.Warning);
+                }
             }
             else
             {
@@ -174,40 +334,107 @@ namespace Omen8F06Hub.Services
                 AppLogger.Info("CORE", "当前处于安全模拟模式：所有硬件写入将被虚拟化演练，不会改动物理寄存器");
             }
 
+            if (_isolated)
+            {
+                PollTelemetryTick();
+                return;
+            }
             _hooks.OmenKeyPressed += OnHooksOmenKey;
             _hooks.PowerLineChanged += OnHooksPowerChanged;
             _hooks.SystemResumed += OnHooksResumed;
+            _hooks.SystemSuspending += OnSuspending;
             _hooks.StartSystemMonitors(!IsSimulationMode);
-            if (_config.WinLockEnabled) _hooks.SetWinKeyLock(true);
-            if (_config.HttpApiEnabled && !_forceSimByCli) _localApi.Start(_config.HttpApiPort);
-            if (!IsSimulationMode && _config.Lighting != null && _config.Lighting.Enabled && _config.Lighting.UseDojoAnimation)
+            if (_config.HttpApiEnabled && !IsSimulationMode) _localApi.Start(_config.HttpApiPort);
+            if (_config.Lighting != null && _config.Lighting.Enabled && _config.Lighting.UseDojoAnimation)
             {
-                _lighting.Apply(_config.Lighting, false, _cachedEnv.WdlLightingEnabled);
+                _lighting.Apply(_config.Lighting, IsSimulationMode, _cachedEnv.WdlLightingEnabled);
             }
 
-            // 立即采集首帧遥测
-            PollTelemetryTick();
+            // The firmware state at session start is unknown. Require an explicit FAMC acknowledgement.
+            if (_liveReady) _guard.Arm();
+            PollCore(!IsSimulationMode);
+            if (_liveReady)
+            {
+                if (!GuardHealthy || !string.IsNullOrEmpty(_fanError)) throw new InvalidOperationException("温控初始化失败。" + _fanError);
+                _guard.Pulse();
+            }
 
             // 启动 1 秒后台守护定时器
             _loopTimer = new Timer(OnLoopTimer, null, 1000, 1000);
         }
 
+        internal static bool ValidPreflight(TelemetrySnapshot s, int fanCpu, int fanGpu)
+        {
+            if (s == null || s.IsSimulationMode || !s.IsAdministrator) return false;
+            double age = (DateTime.Now-s.Timestamp).TotalSeconds;
+            return age>=-1 && age<=5 && s.CpuTempC>0 && s.CpuTempC<130 &&
+                (s.GpuAvailable ? (s.GpuTempC>0 && s.GpuTempC<130) : s.CurrentGraphicsMode!=GraphicsMode.Discrete) &&
+                fanCpu>=0 && fanGpu>=0 && fanCpu<12000 && fanGpu<12000;
+        }
+
+        private void AbortGuard(string reason)
+        {
+            if (_guardFailed || _disposed) return;
+            _guardFailed=true; _boost=false;
+            AppLogger.Error("GUARD",reason);
+            _lighting.StopAnimation();
+            if (_guard!=null && _guard.Healthy) _guard.Rescue();
+            else if (_guard!=null && !_guard.Tripped) RestoreSafeHardwareState();
+            Action<string> handler=SessionAborted;
+            if (handler!=null) handler(reason);
+        }
+
         private void OnLoopTimer(object state)
         {
-            if (_disposed) return;
+            if (_disposed || Interlocked.Exchange(ref _loopBusy,1) != 0) return;
             try
             {
-                PollTelemetryTick();
-                RunThermalAndFanControlTick();
-                if (_tickCounter % 3 == 0)
+                lock (_commands)
                 {
-                    TelemetrySnapshot snap = Latest;
-                    _automation.Tick(this, snap);
-                    _procOpt.Tick(_config, snap.PowerOnline, IsSimulationMode);
-                    if (_config.Lighting != null && _config.Lighting.TempSyncMode)
+                    if (_disposed || _guardFailed) return;
+                    if (_liveReady && !GuardHealthy) { AbortGuard("守护进程离线或温控心跳超时，已停止软件控制。"); return; }
+                    if (_suspended)
                     {
-                        int hot = Math.Max(snap.CpuTempC, snap.GpuAvailable ? snap.GpuTempC : 0);
-                        _lighting.ApplyTemperatureReactive(_config.Lighting, hot, IsSimulationMode);
+                        if (++_suspendedTicks>=10) AbortGuard("未收到有效唤醒通知，已暂停软件控制。");
+                        else if (_guard!=null) _guard.Pulse();
+                        return;
+                    }
+                    PollCore(true);
+                    if (_guard!=null)
+                    {
+                        if (!_fanAge.IsRunning || !FanSampleCurrent(_fanAge.ElapsedMilliseconds) ||
+                            !string.IsNullOrEmpty(_fanError) || !HardwareCoordinator.ValidPreflight(Latest,
+                            _freshCpu<0 ? Latest.FanCpuRpm : _freshCpu, _freshGpu<0 ? Latest.FanGpuRpm : _freshGpu))
+                        {
+                            _healthyCycles=0;
+                            if (++_failedFanCycles>=3)
+                            {
+                                AbortGuard("连续三个周期温度或风扇控制异常，已请求 BIOS 接管。");
+                                return;
+                            }
+                        }
+                        else
+                        {
+                            _failedFanCycles=0;
+                            if (++_healthyCycles==5)
+                                AppLogger.Audit("GUARD",string.Format("温控循环已验证 · CPU {0}°C GPU {1}°C · 双扇 {2}/{3} RPM · BIOS自动={4} · WinLock={5}",
+                                    Latest.CpuTempC,Latest.GpuTempC,Latest.FanCpuRpm,Latest.FanGpuRpm,_lastFamcAuto,Latest.WinKeyLocked));
+                        }
+                        _guard.Pulse();
+                    }
+                    if (_tickCounter % 3 == 0)
+                    {
+                        TelemetrySnapshot snap = Latest;
+                        if (Advanced)
+                        {
+                            _automation.Tick(this, snap);
+                            _procOpt.Tick(_config, snap.PowerOnline, IsSimulationMode);
+                        }
+                        if (_config.Lighting != null && _config.Lighting.TempSyncMode)
+                        {
+                            int hot = Math.Max(snap.CpuTempC, snap.GpuAvailable ? snap.GpuTempC : 0);
+                            _lighting.ApplyTemperatureReactive(_config.Lighting, hot, IsSimulationMode);
+                        }
                     }
                 }
             }
@@ -215,9 +442,15 @@ namespace Omen8F06Hub.Services
             {
                 AppLogger.Error("LOOP", "1s 守护周期异常", ex.Message);
             }
+            finally { Interlocked.Exchange(ref _loopBusy,0); }
         }
 
         public void PollTelemetryTick()
+        {
+            lock (_commands) { if (!_disposed) PollCore(false); }
+        }
+
+        private void PollCore(bool control)
         {
             _tickCounter++;
             bool sim = IsSimulationMode;
@@ -225,50 +458,65 @@ namespace Omen8F06Hub.Services
             snap.Timestamp = DateTime.Now;
             snap.IsSimulationMode = sim;
             snap.IsAdministrator = _isAdmin;
-            snap.CpuUsagePct = _sys.ReadCpuUsagePct();
-            double rUsed, rTotal; int rPct;
-            _sys.ReadMemoryStatus(out rUsed, out rTotal, out rPct);
-            snap.RamUsedGb = rUsed;
-            snap.RamTotalGb = rTotal;
-            snap.RamUsagePct = rPct;
-            snap.CurrentRefreshRateHz = SystemTelemetryClient.GetCurrentRefreshRateHz();
-            snap.WinKeyLocked = _hooks.IsWinLocked;
+            if (_isolated)
+            {
+                snap.CpuUsagePct = 38+13*Math.Sin(_tickCounter*.39);
+                snap.RamTotalGb = 32; snap.RamUsedGb = 13.6; snap.RamUsagePct = 43;
+                snap.DiskDrives.Add(new DiskDriveInfo {Name="C:",UsedGb=608,TotalGb=953,UsagePct=64});
+                snap.PowerOnline = true; snap.BatteryPercent = 80;
+                snap.BatteryFullCapMwh=70881; snap.BatteryDesignCapMwh=83028;
+                snap.CurrentRefreshRateHz = 165; snap.CurrentResolution = "2560 x 1600";
+                snap.GpuClockLimitMhz = _simGpuClockLimitMhz;
+                snap.WinKeyLocked = _simWinLock;
+            }
+            else
+            {
+                snap.CpuUsagePct = _sys.ReadCpuUsagePct();
+                double rUsed, rTotal; int rPct;
+                _sys.ReadMemoryStatus(out rUsed, out rTotal, out rPct);
+                snap.RamUsedGb = rUsed;
+                snap.RamTotalGb = rTotal;
+                snap.RamUsagePct = rPct;
+                snap.CurrentRefreshRateHz = SystemTelemetryClient.GetCurrentRefreshRateHz();
+                snap.WinKeyLocked = sim ? _simWinLock : _hooks.IsWinLocked;
+
+                // 每 10 秒刷新一次低频环境/BIOS/磁盘/电源计划项
+                if (_tickCounter % 10 == 1 || _cachedDrives.Count == 0)
+                {
+                    _cachedEnv = _sys.ReadEnvironmentConflicts();
+                    _cachedDrives = SystemTelemetryClient.ReadFixedDrives();
+                    _cachedResolution = SystemTelemetryClient.GetCurrentResolutionText();
+                    _cachedPowerPlan = SystemTelemetryClient.GetActiveWindowsPowerPlanKey();
+                    if (!sim) _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
+                }
+                snap.DiskDrives = _cachedDrives;
+                snap.CurrentResolution = _cachedResolution;
+                snap.ActivePowerPlanKey = _cachedPowerPlan;
+                snap.GpuClockLimitMhz = sim ? _simGpuClockLimitMhz : _config.GetActivePreset().GpuClockLimitMhz;
+                snap.ActiveGameProcess = _automation.ActiveGameProcess;
+                snap.EcoQoSThrottledCount = _procOpt.ThrottledCount;
+                snap.CoreKeepAppliedCount = _procOpt.CoreKeepAppliedCount;
+                snap.HttpApiRunning = _localApi.IsRunning;
+                snap.OghBackgroundRunning = _cachedEnv.OghBackgroundRunning;
+                snap.HpoCapRunning = _cachedEnv.HpoCapRunning;
+                snap.WdlLightingEnabled = _cachedEnv.WdlLightingEnabled;
+
+                // 真实电池与 NVML（即使在模拟模式也可读取只读电池状态；模拟模式用于仿真散热功耗动态）
+                BatteryTelemetry bt = _sys.ReadBattery();
+                snap.BatteryPercent = bt.Percent;
+                snap.PowerOnline = bt.PowerOnline;
+                snap.BatteryCharging = bt.Charging;
+                snap.BatteryChargeRateMw = bt.ChargeRateMw;
+                snap.BatteryFullCapMwh = bt.FullCapMwh;
+                snap.BatteryDesignCapMwh = bt.DesignCapMwh;
+
+            }
             snap.CleanCreekActive = _cleanCreek.IsActive;
             snap.CleanCreekRemainingSec = _cleanCreek.RemainingSeconds;
             snap.CoEnabled = _coManager.IsActive;
             snap.ActiveAllCoreCo = _coManager.ActiveAllCoreOffset;
             snap.CoCrashGuardTripped = _coManager.CrashGuardTripped;
-
-            // 每 10 秒刷新一次低频环境/BIOS/磁盘/电源计划项
-            if (_tickCounter % 10 == 1 || _cachedDrives.Count == 0)
-            {
-                _cachedEnv = _sys.ReadEnvironmentConflicts();
-                _cachedDrives = SystemTelemetryClient.ReadFixedDrives();
-                _cachedResolution = SystemTelemetryClient.GetCurrentResolutionText();
-                _cachedPowerPlan = SystemTelemetryClient.GetActiveWindowsPowerPlanKey();
-                if (!sim) _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
-            }
-            snap.DiskDrives = _cachedDrives;
-            snap.CurrentResolution = _cachedResolution;
-            snap.ActivePowerPlanKey = _cachedPowerPlan;
-            snap.GpuClockLimitMhz = sim ? _simGpuClockLimitMhz : _config.GetActivePreset().GpuClockLimitMhz;
-            snap.ActiveGameProcess = _automation.ActiveGameProcess;
-            snap.EcoQoSThrottledCount = _procOpt.ThrottledCount;
-            snap.CoreKeepAppliedCount = _procOpt.CoreKeepAppliedCount;
-            snap.HttpApiRunning = _localApi.IsRunning;
-            snap.OghBackgroundRunning = _cachedEnv.OghBackgroundRunning;
-            snap.HpoCapRunning = _cachedEnv.HpoCapRunning;
-            snap.WdlLightingEnabled = _cachedEnv.WdlLightingEnabled;
-
-            // 真实电池与 NVML（即使在模拟模式也可读取只读电池状态；模拟模式用于仿真散热功耗动态）
-            BatteryTelemetry bt = _sys.ReadBattery();
-            snap.BatteryPercent = bt.Percent;
-            snap.PowerOnline = bt.PowerOnline;
-            snap.BatteryCharging = bt.Charging;
-            snap.BatteryChargeRateMw = bt.ChargeRateMw;
-            snap.BatteryFullCapMwh = bt.FullCapMwh > 0 ? bt.FullCapMwh : 70881;
-            snap.BatteryDesignCapMwh = bt.DesignCapMwh > 0 ? bt.DesignCapMwh : 83028;
-
+            snap.ThermalOverrideActive = _fanEngine.Protected;
             if (sim)
             {
                 PopulateSimulatedTelemetry(snap);
@@ -286,11 +534,26 @@ namespace Omen8F06Hub.Services
             snap.NvmlHealth = _nvml.Breaker.GetHealth(sim, _nvml.IsAvailable);
             snap.BiosSettingsHealth = _biosSettings.Breaker.GetHealth(sim, _biosSettings.IsAvailable);
 
-            lock (_stateLock)
+            if (control) RunThermalAndFanControlTick(snap);
+            snap.IrReductionW = _irPl1ReductionW;
+            snap.LastErrorSummary = !string.IsNullOrEmpty(_fanError) ? _fanError :
+                _sensorHold ? "测温暂不可用，暂由 BIOS 控扇" :
+                _readback.Mismatch ? "风扇实测转速偏离目标，检查是否有其他控扇程序" : "";
+            if (!snap.CleanCreekActive && _lastSentFanCpu100 >= 0)
             {
-                _latest = snap;
+                snap.TargetFanCpu100Rpm = _lastSentFanCpu100;
+                snap.TargetFanGpu100Rpm = _lastSentFanGpu100;
+                snap.FamcAutoBit = _lastFamcAuto;
             }
-            _history.Push(snap);
+            snap.CleanCreekActive = _cleanCreek.IsActive;
+            snap.CleanCreekRemainingSec = _cleanCreek.RemainingSeconds;
+            int sampleSecond = (int)(DateTime.UtcNow.Ticks/TimeSpan.TicksPerSecond);
+            if (_isolated || sampleSecond != _lastHistorySecond)
+            {
+                _history.Push(snap);
+                _lastHistorySecond = sampleSecond;
+            }
+            lock (_stateLock) _latest = snap;
 
             Action<TelemetrySnapshot> handler = TelemetryUpdated;
             if (handler != null) { try { handler(snap); } catch { } }
@@ -318,15 +581,17 @@ namespace Omen8F06Hub.Services
             }
 
             // 2. WMI hpqBIntM（按变更频率分级节流：风扇 2s、IR/功耗/GPU 策略 3s，写入操作后立即强制刷新，削减 >65% ACPI/EC 流量）
-            bool pollFans = _forceWmiRefresh || (_tickCounter % 2 == 1);
-            bool pollSlowWmi = _forceWmiRefresh || (_tickCounter % 3 == 1);
+            bool pollFans = _forceWmiRefresh || (_tickCounter % 2 == 1) || !_fanAge.IsRunning || _fanAge.ElapsedMilliseconds>=2000;
+            bool pollSlowWmi = _forceWmiRefresh || _cleanCreek.IsActive || (_tickCounter % 3 == 1) || (DateTime.UtcNow-_lastSlowSample).TotalSeconds >= 3;
             _forceWmiRefresh = false;
 
+            _freshCpu = _freshGpu = -1;
             if (pollFans)
             {
                 int rpm0, rpm1;
-                if (_wmi.TryGetFanRpm(0, out rpm0)) _cachedFanCpuRpm = rpm0;
-                if (_wmi.TryGetFanRpm(1, out rpm1)) _cachedFanGpuRpm = rpm1;
+                if (_wmi.TryGetFanRpm(0, out rpm0)) _cachedFanCpuRpm = _freshCpu = rpm0;
+                if (_wmi.TryGetFanRpm(1, out rpm1)) _cachedFanGpuRpm = _freshGpu = rpm1;
+                if (_freshCpu>=0 && _freshGpu>=0 && _freshCpu<12000 && _freshGpu<12000) _fanAge.Restart();
             }
             snap.FanCpuRpm = _cachedFanCpuRpm;
             snap.FanGpuRpm = _cachedFanGpuRpm;
@@ -334,12 +599,13 @@ namespace Omen8F06Hub.Services
             if (pollSlowWmi)
             {
                 int ir;
-                if (_wmi.TryGetIrTemp(out ir)) _cachedIrTempC = ir;
+                _lastSlowSample = DateTime.UtcNow;
+                _cachedIrTempC = _wmi.TryGetIrTemp(out ir) && ir < 255 ? ir : 0;
                 bool mf;
                 if (_wmi.TryGetMaxFan(out mf)) _cachedMaxFan = mf;
 
                 HpWmiPowerReadback pr;
-                if (_wmi.TryGetPowerLimits(out pr)) _cachedPowerReadback = pr;
+                _cachedPowerReadback = _wmi.TryGetPowerLimits(out pr) ? pr : null;
 
                 HpWmiGpuPowerReadback gpr;
                 if (_wmi.TryGetGpuPowerState(out gpr))
@@ -398,15 +664,9 @@ namespace Omen8F06Hub.Services
         private void PopulateSimulatedTelemetry(TelemetrySnapshot snap)
         {
             _simPhase += 0.35;
-            double wave = Math.Sin(_simPhase);
-            double wave2 = Math.Cos(_simPhase * 0.7);
+            double wave = .72*Math.Sin(_simPhase)+.19*Math.Cos(_simPhase*2.68)+.09*Math.Sin(_simPhase*5.73);
+            double wave2 = .7*Math.Cos(_simPhase*.7)+.2*Math.Sin(_simPhase*1.85)+.1*Math.Cos(_simPhase*4.4);
 
-            // 若本机 NVML 可读则混入真实显卡名，其余数据在安全虚拟物理模型中响应用户调节
-            NvmlGpuTelemetry realNv;
-            if (_nvml.TryReadTelemetry(out realNv))
-            {
-                snap.GpuName = realNv.Name;
-            }
             snap.GpuAvailable = (_simGfxMode != GraphicsMode.UmaOnly);
             snap.RawHpcmByte = _simHpcm;
             snap.ActivePl1W = Math.Max(HardwareConstants.Pl1MinW, _simPl1 - _irPl1ReductionW);
@@ -468,103 +728,193 @@ namespace Omen8F06Hub.Services
             snap.SmuVersion = "4.98.27.0 (Sim)";
         }
 
-        private void RunThermalAndFanControlTick()
+        private void RunThermalAndFanControlTick(TelemetrySnapshot snap)
         {
-            TelemetrySnapshot snap = Latest;
-            if (snap == null) return;
 
             // 1. 检查 CleanCreek 除尘倒计时与温度/拔电保护
             if (_cleanCreek.IsActive)
             {
                 _cleanCreek.TickCheck(snap, RaiseNotice);
-                return;
+                if (_cleanCreek.IsActive) return;
+                if (_guard!=null) _guard.EndCleaning();
+                _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
             }
 
             PresetProfile active = _config.GetActivePreset();
-            FanControlMode fanMode = (FanControlMode)active.FanModeInt;
+            FanControlMode fanMode = _boost ? FanControlMode.ManualFixed : (FanControlMode)active.FanModeInt;
 
             // 2. 评估风扇策略（含 95°C CPU / 87°C GPU 超温熔断守护）
+            bool gpuRequired = snap.GpuAvailable || snap.CurrentGraphicsMode==GraphicsMode.Discrete;
+            if (!IsSimulationMode && (!_fanAge.IsRunning || !FanSampleCurrent(_fanAge.ElapsedMilliseconds)))
+                fanMode=FanControlMode.AutoBios;
             FanEvaluationResult eval = _fanEngine.Evaluate(
                 fanMode,
                 snap.CpuTempC,
                 snap.GpuTempC,
                 snap.IrTempC,
-                snap.GpuAvailable,
+                gpuRequired,
                 _config,
-                active.ManualFanCpu100Rpm,
-                active.ManualFanGpu100Rpm);
+                _boost ? 50 : active.ManualFanCpu100Rpm,
+                _boost ? 50 : active.ManualFanGpu100Rpm);
+            _sensorHold = eval.ShouldUseBiosAuto && fanMode != FanControlMode.AutoBios &&
+                (snap.CpuTempC <= 0 || (gpuRequired && snap.GpuTempC <= 0));
 
-            lock (_stateLock)
-            {
-                _latest.ThermalOverrideActive = eval.ThermalOverrideActive;
-            }
-
-            if (eval.ThermalOverrideActive && _tickCounter % 10 == 0)
-            {
-                RaiseNotice(string.Format("高温安全保护已触发（CPU {0}°C / GPU {1}°C），已强制拉升风扇至 {2}/{3} RPM！",
-                    snap.CpuTempC, snap.GpuTempC, eval.TargetCpu100Rpm * 100, eval.TargetGpu100Rpm * 100), AlertSeverity.Danger);
-            }
+            snap.ThermalOverrideActive = eval.ThermalOverrideActive;
 
             // 3. 写入风扇目标（保活策略：每 25s 刷新一次 GM27(0) + GM2E，或目标转速变化时立即写入）
             _fanKeepaliveTick++;
             bool changed = (eval.TargetCpu100Rpm != _lastSentFanCpu100) || (eval.TargetGpu100Rpm != _lastSentFanGpu100);
             bool needKeepalive = (!eval.ShouldUseBiosAuto && _fanKeepaliveTick >= 25);
 
-            if (changed || needKeepalive)
+            DateTime now = DateTime.UtcNow;
+            bool readjust = !IsSimulationMode && !changed && !eval.ShouldUseBiosAuto &&
+                _readback.ShouldReassert(now, eval.TargetCpu100Rpm, eval.TargetGpu100Rpm, _freshCpu, _freshGpu);
+            if (changed || readjust || needKeepalive || !string.IsNullOrEmpty(_fanError) || _lastFamcAuto != eval.ShouldUseBiosAuto)
             {
-                _fanKeepaliveTick = 0;
-                _lastSentFanCpu100 = eval.TargetCpu100Rpm;
-                _lastSentFanGpu100 = eval.TargetGpu100Rpm;
-
-                if (IsSimulationMode)
+                HardwareOpResult result = SendFanTargets(eval, active, readjust);
+                if (result.Success)
                 {
-                    _simFanCpu100 = eval.ShouldUseBiosAuto ? 0 : eval.TargetCpu100Rpm;
-                    _simFanGpu100 = eval.ShouldUseBiosAuto ? 0 : eval.TargetGpu100Rpm;
+                    if (changed || eval.ShouldUseBiosAuto) _readback.Reset(now);
+                    _fanKeepaliveTick = 0;
+                    _lastSentFanCpu100 = eval.TargetCpu100Rpm;
+                    _lastSentFanGpu100 = eval.TargetGpu100Rpm;
+                    _lastFamcAuto = eval.ShouldUseBiosAuto;
+                    _fanError = "";
                 }
                 else
                 {
-                    if (eval.ShouldUseBiosAuto)
-                    {
-                        _wmi.SetFanSpeed100Rpm(0, 0);
-                        _wmi.SetMaxFanOrKeepalive(false);
-                        _lastFamcAuto = true;
-                    }
-                    else
-                    {
-                        // 8F06 实测铁律：必须保证 FAMC=0 软件控扇生效
-                        if (_lastFamcAuto)
-                        {
-                            ThermalMode tm = (ThermalMode)active.ThermalModeByte;
-                            if (_wmi.SetThermalMode(tm, false).Success)
-                            {
-                                _lastAppliedHpcmByte = (byte)tm;
-                                _lastFamcAuto = false;
-                            }
-                        }
-                        _wmi.SetMaxFanOrKeepalive(false);
-                        _wmi.SetFanSpeed100Rpm(eval.TargetCpu100Rpm, eval.TargetGpu100Rpm);
-                    }
+                    if (_fanError != result.UserMessage) RaiseNotice(result.UserMessage,AlertSeverity.Danger);
+                    _fanError = result.UserMessage;
                 }
             }
+            if (eval.ThermalOverrideActive && _tickCounter % 10 == 0 && _fanError.Length == 0)
+                RaiseNotice("高温保护中，已请求提高风扇转速",AlertSeverity.Danger);
 
-            // 4. 可选 IR 机身表面温控 PL1 保护（每 30 秒检查一次）
-            if (_config.IrPl1ProtectionEnabled && _tickCounter % 30 == 0 && snap.IrTempC > 0)
+            if (Advanced && (DateTime.UtcNow-_lastIrCheck).TotalSeconds >= 30)
             {
-                if (snap.IrTempC >= _config.IrThrottleThresholdC && _irPl1ReductionW < 25)
-                {
-                    _irPl1ReductionW += 5;
-                    int nextPl1 = Math.Max(HardwareConstants.Pl1MinW, active.CpuPl1W - _irPl1ReductionW);
-                    ApplyPowerLimitsOnly(nextPl1, Math.Max(nextPl1, active.CpuPl2W), active.TppW);
-                    AppLogger.Warn("THERMAL", string.Format("IR 机身温度 {0}°C >= {1}°C，已安全降低 PL1 至 {2}W",
-                        snap.IrTempC, _config.IrThrottleThresholdC, nextPl1));
-                }
-                else if (snap.IrTempC <= _config.IrThrottleThresholdC - 4 && _irPl1ReductionW > 0)
-                {
-                    _irPl1ReductionW = Math.Max(0, _irPl1ReductionW - 5);
-                    int nextPl1 = Math.Max(HardwareConstants.Pl1MinW, active.CpuPl1W - _irPl1ReductionW);
-                    ApplyPowerLimitsOnly(nextPl1, Math.Max(nextPl1, active.CpuPl2W), active.TppW);
-                }
+                _lastIrCheck = DateTime.UtcNow;
+                int next = NextReduction(_irPl1ReductionW,snap.IrTempC,_config);
+                if (next != _irPl1ReductionW && ApplyTemporaryLimit(active,next).Success)
+                    _irPl1ReductionW = next;
             }
+        }
+
+        internal static int NextReduction(int current, int ir, AppConfig cfg)
+        {
+            if (!cfg.IrPl1ProtectionEnabled) return 0;
+            if (ir <= 0) return current;
+            if (ir >= cfg.IrThrottleThresholdC) return Math.Min(25,current+5);
+            if (ir <= cfg.IrThrottleThresholdC - 4) return Math.Max(0,current-5);
+            return current;
+        }
+
+        private HardwareOpResult ApplyTemporaryLimit(PresetProfile p,int reduction)
+        {
+            int target = Math.Max(HardwareConstants.Pl1MinW,p.CpuPl1W-reduction);
+            if (IsSimulationMode) return HardwareOpResult.Ok("模拟临时功耗限制",true);
+            _forceWmiRefresh=true;
+            return _wmi.SetPowerLimits(target,p.CpuPl2W,p.TppW,p.ThermalModeByte != (byte)ThermalMode.Balanced_L2);
+        }
+
+        private HardwareOpResult SendFanTargets(FanEvaluationResult eval,PresetProfile profile, bool readjust)
+        {
+            if (IsSimulationMode)
+            {
+                _simFanCpu100=eval.TargetCpu100Rpm; _simFanGpu100=eval.TargetGpu100Rpm;
+                return HardwareOpResult.Ok("模拟风扇策略",true);
+            }
+            if (eval.ShouldUseBiosAuto) return ReleaseFan();
+            if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，已拒绝软件定速");
+            _guard.Arm();
+            HardwareOpResult mode = null;
+            if (_lastFamcAuto || readjust)
+            {
+                mode=_wmi.SetThermalMode((ThermalMode)profile.ThermalModeByte,false);
+                if (mode.Success) { _lastAppliedHpcmByte=profile.ThermalModeByte; _lastFamcAuto=false; }
+                else if (!eval.ThermalOverrideActive) return mode;
+            }
+            HardwareOpResult keep=_wmi.SetMaxFanOrKeepalive(false);
+            HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(eval.TargetCpu100Rpm,eval.TargetGpu100Rpm);
+            if (!speed.Success) return speed;
+            if (mode != null && !mode.Success) return mode;
+            return keep;
+        }
+
+        private HardwareOpResult ReleaseFan()
+        {
+            HardwareOpResult automatic = _lastFamcAuto && (_guard==null || !_guard.OwnsFan) ? null :
+                _wmi.SetThermalMode((ThermalMode)_lastAppliedHpcmByte, true);
+            HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(0,0);
+            HardwareOpResult keep=_wmi.SetMaxFanOrKeepalive(false);
+            if (automatic != null && !automatic.Success) return automatic;
+            if (speed.Success && keep.Success)
+            {
+                _lastFamcAuto=true;
+                if (_guard!=null) _guard.Released();
+            }
+            return speed.Success ? keep : speed;
+        }
+
+        public HardwareOpResult StartCleaning()
+        {
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
+            {
+                if (_disposed || _cleanCreek.IsActive) return HardwareOpResult.Fail("暂时无法开始除尘");
+                _forceWmiRefresh=true;
+                PollCore(false);
+                if (!IsSimulationMode)
+                {
+                    if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不除尘");
+                    List<string> failures;
+                    if (!SafetyGuard.CheckCleanCreekPreconditions(Latest,out failures))
+                        return HardwareOpResult.Fail(string.Join(" · ",failures.ToArray()));
+                    _guard.ArmCleaning();
+                }
+                var result=_cleanCreek.Start(Latest,IsSimulationMode);
+                if (!result.Success && _guard!=null)
+                {
+                    // A failed transport does not prove that the reverse command was ignored.
+                    if (_wmi.StopCleanCreekReverse().Success) _guard.EndCleaning();
+                    else AbortGuard("无法确认除尘已停止，正在请求固件恢复。");
+                }
+                return result;
+            }
+        }
+        public HardwareOpResult StopCleaning()
+        {
+            lock (_commands)
+            {
+                var r=_cleanCreek.Stop();
+                if (r.Success && _guard!=null) _guard.EndCleaning();
+                _lastSentFanCpu100=_lastSentFanGpu100=-1;
+                return r;
+            }
+        }
+
+        public void QueuePreset(string id) { QueueCommand(delegate { return ApplyPreset(id); }); }
+        public void QueueQuickAction(string key) { QueueCommand(delegate { return ExecuteQuickAction(key); }); }
+        private void QueueCommand(Func<HardwareOpResult> action)
+        {
+            if (Interlocked.CompareExchange(ref _queued,1,0)!=0)
+            {
+                RaiseNotice("正在应用上一次设置，请稍候",AlertSeverity.Info);
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    lock (_commands)
+                    {
+                        if (_disposed) return;
+                        HardwareOpResult r=action();
+                        if (!r.Success) RaiseNotice(r.UserMessage,AlertSeverity.Warning);
+                    }
+                }
+                catch (Exception ex) { RaiseNotice(ex.Message,AlertSeverity.Danger); }
+                finally { Interlocked.Exchange(ref _queued,0); }
+            });
         }
 
         // ─── 原子化预设切换（严格遵循 8F06 GM1A -> 300ms -> GM22 + GM29 三步联动） ───
@@ -575,234 +925,326 @@ namespace Omen8F06Hub.Services
 
         public HardwareOpResult ApplyPreset(string presetId, string osdTitleOverride)
         {
-            PresetProfile p = _config.FindPreset(presetId);
-            if (p == null) return HardwareOpResult.Fail("未找到指定预设: " + presetId);
-
-            _config.ActivePresetId = p.Id;
-            _irPl1ReductionW = 0;
-            _fanEngine.ResetState();
-            _lastSentFanCpu100 = -1;
-            _lastSentFanGpu100 = -1;
-
-            bool sim = IsSimulationMode;
-            List<string> warnings = new List<string>();
-            string osdTitle = string.IsNullOrEmpty(osdTitleOverride) ? ("预设 · " + p.Name) : osdTitleOverride;
-            string osdSub = string.Format("PL1 {0}W / PL2 {1}W · GPU {2}", p.CpuPl1W, p.CpuPl2W, p.GpuPpab ? "115W 满血" : "80W 标准");
-
-            if (sim)
+            lock (_commands)
             {
-                SyncSimFromActivePreset();
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.FindPreset(presetId);
+                if (p == null) return HardwareOpResult.Fail("未找到指定预设: " + presetId);
+
+                if (_cleanCreek.IsActive) return HardwareOpResult.Fail("请先停止除尘");
+                bool sim = IsSimulationMode;
+                ThermalMode tm = (ThermalMode)p.ThermalModeByte;
+                bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios) && !_fanEngine.Protected;
+                if (!sim)
+                {
+                    if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不能切换模式");
+                    if (!famcAuto) _guard.Arm();
+                    HardwareOpResult r1 = _wmi.SetThermalMode(tm, famcAuto);
+                    if (!r1.Success) return HardwareOpResult.Fail("未切换预设，模式写入失败。" + r1.UserMessage);
+                    _lastAppliedHpcmByte = (byte)tm;
+                    _lastFamcAuto = famcAuto;
+                }
+                _boost = false;
+                _fanRevision++;
+                _config.ActivePresetId = p.Id;
+                _fanEngine.ResetState();
+                _lastSentFanCpu100 = -1;
+                _lastSentFanGpu100 = -1;
+
+                if (!Advanced)
+                {
+                    // Firmware selects its own CPU/GPU power limits. Do not replay advanced
+                    // preset wattages, offsets or MSR controls in the four-mode view.
+                    HardwareOpResult plan = HardwareOpResult.Ok("模拟", true);
+                    if (sim) SyncSimFromActivePreset();
+                    else plan = SystemTelemetryClient.SetWindowsPowerPlan(p.WindowsPowerPlan);
+                    if (plan.Success) _cachedPowerPlan = p.WindowsPowerPlan;
+                    _forceWmiRefresh = true;
+                    SaveConfigQuiet();
+                    PollCore(true);
+                    string feedback = !plan.Success ? "已切换固件模式，但 Windows 电源计划未生效" :
+                        !string.IsNullOrEmpty(_fanError) ? _fanError : "已切换至" + p.Name + "模式";
+                    RaiseOsd(p.Name, feedback);
+                    if (!plan.Success || !string.IsNullOrEmpty(_fanError)) return HardwareOpResult.Fail(feedback);
+                    RaiseNotice(feedback, AlertSeverity.Success);
+                    return HardwareOpResult.Ok(feedback,sim);
+                }
+                List<string> warnings = new List<string>();
+                string osdTitle = string.IsNullOrEmpty(osdTitleOverride) ? ("预设 · " + p.Name) : osdTitleOverride;
+                string osdSub = string.Format("PL1 {0}W / PL2 {1}W · GPU {2}", p.CpuPl1W, p.CpuPl2W, p.GpuPpab ? "115W 满血" : "80W 标准");
+
+                if (sim)
+                {
+                    SyncSimFromActivePreset();
+                    SaveConfigQuiet();
+                    AppLogger.Audit("PRESET", string.Format("[模拟模式] 切换预设 -> {0}", p.Name));
+                    RaiseNotice(string.Format("[模拟] 已切换至「{0}」预设", p.Name), AlertSeverity.Success);
+                    RaiseOsd(osdTitle, osdSub);
+                    PollTelemetryTick();
+                    return HardwareOpResult.Ok("已切换预设（模拟模式）: " + p.Name, true);
+                }
+
+                // 等待 EC 稳定再触发 NPCF 联动
+                Thread.Sleep(300);
+
+                // 步骤 2：下发 GM22 (CTGP + PPAB，触发 Notify(NPCF, 0xC0))
+                HardwareOpResult r2 = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
+                if (!r2.Success) warnings.Add("GPU 策略: " + r2.UserMessage);
+
+                // 步骤 3：下发 GM29 (PL1/PL2/TPP，同样触发 Notify(NPCF, 0xC0))
+                bool applyTpp = (tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8);
+                HardwareOpResult r3 = _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, applyTpp);
+                if (!r3.Success) warnings.Add("功耗墙: " + r3.UserMessage);
+
+                // 步骤 4：9955HX CPPC 限频
+                int targetMax = p.CppcLimitEnabled ? p.CppcMaxPerf : HardwareConstants.CppcHighestPerf;
+                int targetMin = p.CppcLimitEnabled ? p.CppcMinPerf : HardwareConstants.CppcLowestPerf;
+                int targetEpp = p.CppcLimitEnabled ? p.CppcEpp : 0;
+                HardwareOpResult r4 = _pawnIo.ApplyCppcLimitAllCores(targetMin, targetMax, targetEpp);
+                if (!r4.Success) warnings.Add("CPPC 限频: " + r4.UserMessage);
+
+                // 步骤 5：RTX 5060 NVML 频率偏移 + 可选 GPU 锁频
+                if (_nvml.IsAvailable)
+                {
+                    HardwareOpResult r5 = _nvml.SetClockOffsets(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz);
+                    if (!r5.Success) warnings.Add("GPU 超频: " + r5.UserMessage);
+                    var clock = _nvml.SetGpuClockLimit(p.GpuClockLimitMhz);
+                    if (!clock.Success) warnings.Add(clock.UserMessage);
+                }
+                else if (p.GpuClockLimitMhz>0 || p.GpuCoreOffsetMhz!=0 || p.GpuMemOffsetMhz!=0) warnings.Add("独显不可用");
+
+                // 步骤 6：可选刷新率与 Windows 电源计划联动（多屏/外接显示器保护生效时跳过刷新率切换防黑屏）
+                if (p.TargetRefreshRateHz > 0 && !AutomationEngine.ShouldSkipRefreshSwitchForExternalMonitor(this))
+                {
+                    var hz = SystemTelemetryClient.SetRefreshRateHz(p.TargetRefreshRateHz);
+                    if (!hz.Success) warnings.Add(hz.UserMessage);
+                }
+                if (!string.IsNullOrEmpty(p.WindowsPowerPlan))
+                {
+                    var plan = SystemTelemetryClient.SetWindowsPowerPlan(p.WindowsPowerPlan);
+                    if (plan.Success) _cachedPowerPlan=p.WindowsPowerPlan;
+                    else warnings.Add(plan.UserMessage);
+                }
+
+                _forceWmiRefresh = true;
                 SaveConfigQuiet();
-                AppLogger.Audit("PRESET", string.Format("[模拟模式] 切换预设 -> {0}", p.Name));
-                RaiseNotice(string.Format("[模拟] 已切换至「{0}」预设", p.Name), AlertSeverity.Success);
-                RaiseOsd(osdTitle, osdSub + " [模拟]");
                 PollTelemetryTick();
-                return HardwareOpResult.Ok("已切换预设（模拟模式）: " + p.Name, true);
+                RaiseOsd(osdTitle, warnings.Count==0 ? osdSub : "部分设置未生效，详见通知");
+
+                if (warnings.Count == 0)
+                {
+                    RaiseNotice(string.Format("已应用「{0}」预设", p.Name), AlertSeverity.Success);
+                    return HardwareOpResult.Ok("已切换预设: " + p.Name);
+                }
+                string wText = string.Join("；", warnings.ToArray());
+                RaiseNotice(string.Format("已切换至「{0}」，部分子项受限：{1}", p.Name, wText), AlertSeverity.Warning);
+                return HardwareOpResult.Fail("部分生效: " + wText);
             }
-
-            // 步骤 1：下发 GM1A (模式字节 + FAMC=0 允许软件控扇)
-            ThermalMode tm = (ThermalMode)p.ThermalModeByte;
-            bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios);
-            HardwareOpResult r1 = _wmi.SetThermalMode(tm, famcAuto);
-            if (r1.Success)
-            {
-                _lastAppliedHpcmByte = (byte)tm;
-                _lastFamcAuto = famcAuto;
-            }
-            else warnings.Add("模式切换: " + r1.UserMessage);
-
-            // 等待 EC 稳定再触发 NPCF 联动
-            Thread.Sleep(300);
-
-            // 步骤 2：下发 GM22 (CTGP + PPAB，触发 Notify(NPCF, 0xC0))
-            HardwareOpResult r2 = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
-            if (!r2.Success) warnings.Add("GPU 策略: " + r2.UserMessage);
-
-            // 步骤 3：下发 GM29 (PL1/PL2/TPP，同样触发 Notify(NPCF, 0xC0))
-            bool applyTpp = (tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8);
-            HardwareOpResult r3 = _wmi.SetPowerLimits(p.CpuPl1W, p.CpuPl2W, p.TppW, applyTpp);
-            if (!r3.Success) warnings.Add("功耗墙: " + r3.UserMessage);
-
-            // 步骤 4：9955HX CPPC 限频
-            int targetMax = p.CppcLimitEnabled ? p.CppcMaxPerf : HardwareConstants.CppcHighestPerf;
-            int targetMin = p.CppcLimitEnabled ? p.CppcMinPerf : HardwareConstants.CppcLowestPerf;
-            int targetEpp = p.CppcLimitEnabled ? p.CppcEpp : 0;
-            HardwareOpResult r4 = _pawnIo.ApplyCppcLimitAllCores(targetMin, targetMax, targetEpp);
-            if (!r4.Success) warnings.Add("CPPC 限频: " + r4.UserMessage);
-
-            // 步骤 5：RTX 5060 NVML 频率偏移 + 可选 GPU 锁频
-            if (_nvml.IsAvailable)
-            {
-                HardwareOpResult r5 = _nvml.SetClockOffsets(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz);
-                if (!r5.Success) warnings.Add("GPU 超频: " + r5.UserMessage);
-                _nvml.SetGpuClockLimit(p.GpuClockLimitMhz);
-            }
-
-            // 步骤 6：可选刷新率与 Windows 电源计划联动（多屏/外接显示器保护生效时跳过刷新率切换防黑屏）
-            if (p.TargetRefreshRateHz > 0 && !AutomationEngine.ShouldSkipRefreshSwitchForExternalMonitor(this))
-            {
-                SystemTelemetryClient.SetRefreshRateHz(p.TargetRefreshRateHz);
-            }
-            if (!string.IsNullOrEmpty(p.WindowsPowerPlan))
-            {
-                SystemTelemetryClient.SetWindowsPowerPlan(p.WindowsPowerPlan);
-                _cachedPowerPlan = p.WindowsPowerPlan;
-            }
-
-            _forceWmiRefresh = true;
-            SaveConfigQuiet();
-            PollTelemetryTick();
-            RaiseOsd(osdTitle, osdSub);
-
-            if (warnings.Count == 0)
-            {
-                RaiseNotice(string.Format("已完整应用「{0}」预设（GM1A→GM22→GM29→CPPC→NVML）", p.Name), AlertSeverity.Success);
-                return HardwareOpResult.Ok("已切换预设: " + p.Name);
-            }
-            string wText = string.Join("；", warnings.ToArray());
-            RaiseNotice(string.Format("已切换至「{0}」，部分子项受限：{1}", p.Name, wText), AlertSeverity.Warning);
-            return HardwareOpResult.Ok("部分生效: " + wText);
         }
 
         public HardwareOpResult ApplyPowerLimitsOnly(int pl1W, int pl2W, int tppW)
         {
-            PresetProfile p = _config.GetActivePreset();
-            int s1, s2, st; string w;
-            SafetyGuard.ValidatePowerLimits(pl1W, pl2W, tppW, out s1, out s2, out st, out w);
-            p.CpuPl1W = s1; p.CpuPl2W = s2; p.TppW = st;
-            SaveConfigQuiet();
-
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _simPl1 = s1; _simPl2 = s2; _simTpp = st;
-                return HardwareOpResult.Ok(string.Format("[模拟] 功耗墙已更新 PL1={0}W / PL2={1}W / TPP={2}W", s1, s2, st), true);
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.GetActivePreset();
+                int s1, s2, st; string w;
+                SafetyGuard.ValidatePowerLimits(pl1W, pl2W, tppW, out s1, out s2, out st, out w);
+                HardwareOpResult result;
+                if (IsSimulationMode)
+                {
+                    _simPl1 = s1; _simPl2 = s2; _simTpp = st;
+                    result = HardwareOpResult.Ok(string.Format("[模拟] 功耗墙已更新 PL1={0}W / PL2={1}W / TPP={2}W", s1, s2, st), true);
+                }
+                else
+                {
+                    ThermalMode tm = (ThermalMode)p.ThermalModeByte;
+                    bool applyTpp = tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8;
+                    _forceWmiRefresh = true;
+                    result = _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, s1 - _irPl1ReductionW), s2, st, applyTpp);
+                    if (!result.Success) return result;
+                }
+                p.CpuPl1W = s1; p.CpuPl2W = s2; p.TppW = st;
+                SaveConfigQuiet();
+                return result;
             }
-            ThermalMode tm = (ThermalMode)p.ThermalModeByte;
-            bool applyTpp = (tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8);
-            _forceWmiRefresh = true;
-            return _wmi.SetPowerLimits(s1, s2, st, applyTpp);
         }
 
         public HardwareOpResult ApplyThermalModeOnly(ThermalMode mode)
         {
-            PresetProfile p = _config.GetActivePreset();
-            p.ThermalModeByte = (byte)mode;
-            SaveConfigQuiet();
-
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _simHpcm = (byte)mode;
-                return HardwareOpResult.Ok("[模拟] 模式已切换为 " + HardwareConstants.GetThermalModeDisplayName(mode), true);
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                if (_cleanCreek.IsActive) return HardwareOpResult.Fail("请先停止除尘");
+                PresetProfile p = _config.GetActivePreset();
+                if (!SafetyGuard.ValidateThermalMode((byte)mode)) return HardwareOpResult.Fail("不支持的模式");
+                bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios) && !_fanEngine.Protected;
+                if (!IsSimulationMode)
+                {
+                    if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不能切换模式");
+                    if (!famcAuto) _guard.Arm();
+                    HardwareOpResult r1 = _wmi.SetThermalMode(mode, famcAuto);
+                    if (!r1.Success) return r1;
+                }
+                p.ThermalModeByte = (byte)mode;
+                SaveConfigQuiet();
+                if (IsSimulationMode)
+                {
+                    _simHpcm = (byte)mode;
+                    return HardwareOpResult.Ok("[模拟] 模式已切换为 " + HardwareConstants.GetThermalModeDisplayName(mode), true);
+                }
+                _lastAppliedHpcmByte = (byte)mode;
+                _lastFamcAuto = famcAuto;
+                Thread.Sleep(300);
+                var gpu = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
+                bool applyTpp = mode == ThermalMode.Performance_L7 || mode == ThermalMode.Unleashed_L8;
+                var power = _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, applyTpp);
+                _forceWmiRefresh = true;
+                if (!gpu.Success || !power.Success)
+                    return HardwareOpResult.Fail("模式已切换，部分设置未生效。" +
+                        (gpu.Success ? "" : gpu.UserMessage) + (power.Success ? "" : power.UserMessage));
+                return HardwareOpResult.Ok("已切换模式并联动刷新 NPCF：" + HardwareConstants.GetThermalModeDisplayName(mode));
             }
-
-            bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios);
-            HardwareOpResult r1 = _wmi.SetThermalMode(mode, famcAuto);
-            if (!r1.Success) return r1;
-            _lastAppliedHpcmByte = (byte)mode;
-            _lastFamcAuto = famcAuto;
-            Thread.Sleep(300);
-            _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
-            bool applyTpp = (mode == ThermalMode.Performance_L7 || mode == ThermalMode.Unleashed_L8);
-            _wmi.SetPowerLimits(p.CpuPl1W, p.CpuPl2W, p.TppW, applyTpp);
-            _forceWmiRefresh = true;
-            return HardwareOpResult.Ok("已切换模式并联动刷新 NPCF：" + HardwareConstants.GetThermalModeDisplayName(mode));
         }
 
         public HardwareOpResult ApplyCppcOnly(bool enabled, int minPerf, int maxPerf, int epp)
         {
-            PresetProfile p = _config.GetActivePreset();
-            p.CppcLimitEnabled = enabled;
-            p.CppcMinPerf = minPerf;
-            p.CppcMaxPerf = maxPerf;
-            p.CppcEpp = epp;
-            SaveConfigQuiet();
-
-            int tMin = enabled ? minPerf : HardwareConstants.CppcLowestPerf;
-            int tMax = enabled ? maxPerf : HardwareConstants.CppcHighestPerf;
-            int tEpp = enabled ? epp : 0;
-
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _simCppcMin = tMin; _simCppcMax = tMax; _simCppcEpp = tEpp;
-                return HardwareOpResult.Ok(enabled
-                    ? string.Format("[模拟] CPPC 限频 ~{0} MHz (EPP={1})", HardwareConstants.EstimateCppcFreqMhz(tMax), tEpp)
-                    : "[模拟] CPPC 已恢复无限制满血", true);
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.GetActivePreset();
+                byte min, max, energy;
+                string warning;
+                SafetyGuard.ValidateCppc(minPerf, maxPerf, epp, out min, out max, out energy, out warning);
+                int tMin = enabled ? min : HardwareConstants.CppcLowestPerf;
+                int tMax = enabled ? max : HardwareConstants.CppcHighestPerf;
+                int tEpp = enabled ? energy : 0;
+                HardwareOpResult result;
+                if (IsSimulationMode)
+                {
+                    _simCppcMin = tMin; _simCppcMax = tMax; _simCppcEpp = tEpp;
+                    result = HardwareOpResult.Ok(enabled
+                        ? string.Format("[模拟] CPPC 限频 ~{0} MHz (EPP={1})", HardwareConstants.EstimateCppcFreqMhz(tMax), tEpp)
+                        : "[模拟] CPPC 已恢复默认", true);
+                }
+                else
+                {
+                    result = _pawnIo.ApplyCppcLimitAllCores(tMin, tMax, tEpp);
+                    if (!result.Success) return result;
+                }
+                p.CppcLimitEnabled = enabled;
+                p.CppcMinPerf = min; p.CppcMaxPerf = max; p.CppcEpp = energy;
+                SaveConfigQuiet();
+                return result;
             }
-            return _pawnIo.ApplyCppcLimitAllCores(tMin, tMax, tEpp);
         }
 
         public HardwareOpResult ApplyGpuSettings(bool ctgp, bool ppab, int coreMhz, int memMhz)
         {
-            PresetProfile p = _config.GetActivePreset();
-            int sCore, sMem; string w;
-            SafetyGuard.ValidateGpuOffsets(coreMhz, memMhz, out sCore, out sMem, out w);
-            p.GpuCtgp = ctgp; p.GpuPpab = ppab;
-            p.GpuCoreOffsetMhz = sCore; p.GpuMemOffsetMhz = sMem;
-            SaveConfigQuiet();
-
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _simCtgp = ctgp; _simPpab = ppab;
-                _simGpuCoreOff = sCore; _simGpuMemOff = sMem;
-                return HardwareOpResult.Ok(string.Format("[模拟] GPU 策略已更新 (CTGP={0}, PPAB={1}, Core={2:+#;-#;0}, Mem={3:+#;-#;0})",
-                    ctgp, ppab, sCore, sMem), true);
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.GetActivePreset();
+                int sCore, sMem; string w;
+                SafetyGuard.ValidateGpuOffsets(coreMhz, memMhz, out sCore, out sMem, out w);
+                if (IsSimulationMode)
+                {
+                    p.GpuCtgp = ctgp; p.GpuPpab = ppab;
+                    p.GpuCoreOffsetMhz = sCore; p.GpuMemOffsetMhz = sMem;
+                    SaveConfigQuiet();
+                    _simCtgp = ctgp; _simPpab = ppab;
+                    _simGpuCoreOff = sCore; _simGpuMemOff = sMem;
+                    return HardwareOpResult.Ok(string.Format("[模拟] GPU 策略已更新 (CTGP={0}, PPAB={1}, Core={2:+#;-#;0}, Mem={3:+#;-#;0})",
+                        ctgp, ppab, sCore, sMem), true);
+                }
+                HardwareOpResult r1 = _wmi.SetGpuPowerPolicy(ctgp, ppab, _cachedDState, _cachedGpst);
+                HardwareOpResult r2 = _nvml.SetClockOffsets(sCore, sMem);
+                _forceWmiRefresh = true;
+                if (r1.Success) { p.GpuCtgp = ctgp; p.GpuPpab = ppab; }
+                if (r2.Success) { p.GpuCoreOffsetMhz = sCore; p.GpuMemOffsetMhz = sMem; }
+                if (r1.Success || r2.Success) SaveConfigQuiet();
+                if (r1.Success && r2.Success) return HardwareOpResult.Ok("GPU 功耗与频率偏移均已应用");
+                return HardwareOpResult.Fail(string.Format("GPU 应用部分异常：{0} / {1}", r1.UserMessage, r2.UserMessage),
+                    (r1.RawErrorContext ?? "") + " " + (r2.RawErrorContext ?? ""));
             }
-            HardwareOpResult r1 = _wmi.SetGpuPowerPolicy(ctgp, ppab, _cachedDState, _cachedGpst);
-            HardwareOpResult r2 = _nvml.SetClockOffsets(sCore, sMem);
-            _forceWmiRefresh = true;
-            if (r1.Success && r2.Success) return HardwareOpResult.Ok("GPU 功耗与频率偏移均已应用");
-            return HardwareOpResult.Fail(string.Format("GPU 应用部分异常：{0} / {1}", r1.UserMessage, r2.UserMessage),
-                (r1.RawErrorContext ?? "") + " " + (r2.RawErrorContext ?? ""));
         }
 
         public HardwareOpResult ApplyGpuClockLimit(int maxMhz)
         {
-            PresetProfile p = _config.GetActivePreset();
-            int safe = (maxMhz <= 0) ? 0 : Math.Max(900, Math.Min(2700, maxMhz));
-            p.GpuClockLimitMhz = safe;
-            SaveConfigQuiet();
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _simGpuClockLimitMhz = safe;
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.GetActivePreset();
+                int safe = (maxMhz <= 0) ? 0 : Math.Max(900, Math.Min(2700, maxMhz));
+                if (IsSimulationMode)
+                {
+                    p.GpuClockLimitMhz = safe;
+                    SaveConfigQuiet();
+                    _simGpuClockLimitMhz = safe;
+                    PollTelemetryTick();
+                    return HardwareOpResult.Ok(safe <= 0 ? "[模拟] GPU 频率上限已恢复无限制" : string.Format("[模拟] GPU 频率上限已锁至 {0} MHz", safe), true);
+                }
+                HardwareOpResult r = _nvml.SetGpuClockLimit(safe);
+                if (r.Success) { p.GpuClockLimitMhz = safe; SaveConfigQuiet(); }
                 PollTelemetryTick();
-                return HardwareOpResult.Ok(safe <= 0 ? "[模拟] GPU 频率上限已恢复无限制" : string.Format("[模拟] GPU 频率上限已锁至 {0} MHz", safe), true);
+                return r;
             }
-            HardwareOpResult r = _nvml.SetGpuClockLimit(safe);
-            PollTelemetryTick();
-            return r;
         }
 
         public HardwareOpResult ApplyWindowsPowerPlan(string planKey)
         {
-            PresetProfile p = _config.GetActivePreset();
-            p.WindowsPowerPlan = planKey ?? "";
-            SaveConfigQuiet();
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _cachedPowerPlan = string.IsNullOrEmpty(planKey) ? "balanced" : planKey;
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.GetActivePreset();
+                if (IsSimulationMode)
+                {
+                    p.WindowsPowerPlan = planKey ?? "";
+                    SaveConfigQuiet();
+                    _cachedPowerPlan = string.IsNullOrEmpty(planKey) ? "balanced" : planKey;
+                    PollTelemetryTick();
+                    return HardwareOpResult.Ok("[模拟] Windows 电源计划已切换", true);
+                }
+                HardwareOpResult r = SystemTelemetryClient.SetWindowsPowerPlan(planKey);
+                if (r.Success) { p.WindowsPowerPlan = planKey ?? ""; SaveConfigQuiet(); }
+                _cachedPowerPlan = SystemTelemetryClient.GetActiveWindowsPowerPlanKey();
                 PollTelemetryTick();
-                return HardwareOpResult.Ok("[模拟] Windows 电源计划已切换", true);
+                return r;
             }
-            HardwareOpResult r = SystemTelemetryClient.SetWindowsPowerPlan(planKey);
-            _cachedPowerPlan = SystemTelemetryClient.GetActiveWindowsPowerPlanKey();
-            PollTelemetryTick();
-            return r;
         }
 
         public HardwareOpResult TrimMemoryNow()
         {
+            if (IsSimulationMode) return HardwareOpResult.Ok("[模拟] 未清理真实进程内存",true);
             HardwareOpResult r = _sys.TrimMemoryWorkingSets();
             PollTelemetryTick();
             RaiseOsd("内存清理完成", r.UserMessage);
             return r;
         }
 
-        public void SetWinKeyLock(bool locked)
+        public bool SetWinKeyLock(bool locked)
         {
-            _config.WinLockEnabled = locked;
-            _hooks.SetWinKeyLock(locked);
-            SaveConfigQuiet();
+            if (_disposed) return false;
+            if (!IsSimulationMode && UiDispatcher != null && !UiDispatcher.CheckAccess())
+            {
+                // The low-level keyboard hook requires a thread that pumps Windows messages.
+                UiDispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (!_disposed && !SetWinKeyLock(locked)) RaiseNotice("无法切换 Win 键锁",AlertSeverity.Warning);
+                }));
+                return true;
+            }
+            if (!IsSimulationMode && !_hooks.SetWinKeyLock(locked)) return false;
+            _simWinLock=locked;
+            _config.WinLockEnabled = locked; // Session-only. Never re-install a hook on startup.
             PollTelemetryTick();
+            return true;
         }
 
         public void SetOverlayEnabled(bool enabled)
@@ -829,6 +1271,8 @@ namespace Omen8F06Hub.Services
 
         public HardwareOpResult SetHttpApiEnabled(bool enabled, int port)
         {
+            if (!Advanced) return AdvancedOnly();
+            if (IsSimulationMode) return HardwareOpResult.Fail("模拟模式不启动本地服务");
             _config.HttpApiEnabled = enabled;
             _config.HttpApiPort = (port >= 1024 && port <= 65535) ? port : 5055;
             SaveConfigQuiet();
@@ -846,84 +1290,89 @@ namespace Omen8F06Hub.Services
 
         public HardwareOpResult SaveCurrentAsCustomPreset(string displayName)
         {
-            string cleanName = string.IsNullOrWhiteSpace(displayName) ? ("自定义 " + (_config.Presets.Count + 1)) : displayName.Trim();
-            PresetProfile cur = _config.GetActivePreset();
-            string id = "custom_" + DateTime.Now.ToString("HHmmss");
-            PresetProfile copy = new PresetProfile
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                Id = id,
-                Name = cleanName,
-                Subtitle = string.Format("自定义 · {0}/{1}W · TPP {2}W · GPU {3:+#;-#;0}/{4:+#;-#;0}",
-                    cur.CpuPl1W, cur.CpuPl2W, cur.TppW, cur.GpuCoreOffsetMhz, cur.GpuMemOffsetMhz),
-                AccentHex = "#60CDFF",
-                ThermalModeByte = cur.ThermalModeByte,
-                CpuPl1W = cur.CpuPl1W,
-                CpuPl2W = cur.CpuPl2W,
-                TppW = cur.TppW,
-                CppcLimitEnabled = cur.CppcLimitEnabled,
-                CppcMinPerf = cur.CppcMinPerf,
-                CppcMaxPerf = cur.CppcMaxPerf,
-                CppcEpp = cur.CppcEpp,
-                GpuCtgp = cur.GpuCtgp,
-                GpuPpab = cur.GpuPpab,
-                GpuCoreOffsetMhz = cur.GpuCoreOffsetMhz,
-                GpuMemOffsetMhz = cur.GpuMemOffsetMhz,
-                GpuClockLimitMhz = cur.GpuClockLimitMhz,
-                FanModeInt = cur.FanModeInt,
-                ManualFanCpu100Rpm = cur.ManualFanCpu100Rpm,
-                ManualFanGpu100Rpm = cur.ManualFanGpu100Rpm,
-                TargetRefreshRateHz = cur.TargetRefreshRateHz,
-                WindowsPowerPlan = cur.WindowsPowerPlan
-            };
-            _config.Presets.Add(copy);
-            _config.ActivePresetId = id;
-            SaveConfigQuiet();
-            Action h = PresetsChanged;
-            if (h != null) { try { h(); } catch { } }
-            return HardwareOpResult.Ok("已保存自定义预设：「" + cleanName + "」");
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                string cleanName = string.IsNullOrWhiteSpace(displayName) ? ("自定义 " + (_config.Presets.Count + 1)) : displayName.Trim();
+                PresetProfile cur = _config.GetActivePreset();
+                string id = "custom_" + Guid.NewGuid().ToString("N");
+                PresetProfile copy = new PresetProfile
+                {
+                    Id = id,
+                    Name = cleanName,
+                    Subtitle = string.Format("自定义 · {0}/{1}W · TPP {2}W · GPU {3:+#;-#;0}/{4:+#;-#;0}",
+                        cur.CpuPl1W, cur.CpuPl2W, cur.TppW, cur.GpuCoreOffsetMhz, cur.GpuMemOffsetMhz),
+                    AccentHex = "#60CDFF",
+                    ThermalModeByte = cur.ThermalModeByte,
+                    CpuPl1W = cur.CpuPl1W,
+                    CpuPl2W = cur.CpuPl2W,
+                    TppW = cur.TppW,
+                    CppcLimitEnabled = cur.CppcLimitEnabled,
+                    CppcMinPerf = cur.CppcMinPerf,
+                    CppcMaxPerf = cur.CppcMaxPerf,
+                    CppcEpp = cur.CppcEpp,
+                    GpuCtgp = cur.GpuCtgp,
+                    GpuPpab = cur.GpuPpab,
+                    GpuCoreOffsetMhz = cur.GpuCoreOffsetMhz,
+                    GpuMemOffsetMhz = cur.GpuMemOffsetMhz,
+                    GpuClockLimitMhz = cur.GpuClockLimitMhz,
+                    FanModeInt = cur.FanModeInt,
+                    ManualFanCpu100Rpm = cur.ManualFanCpu100Rpm,
+                    ManualFanGpu100Rpm = cur.ManualFanGpu100Rpm,
+                    TargetRefreshRateHz = cur.TargetRefreshRateHz,
+                    WindowsPowerPlan = cur.WindowsPowerPlan
+                };
+                _config.Presets.Add(copy);
+                _config.ActivePresetId = id;
+                SaveConfigQuiet();
+                Action h = PresetsChanged;
+                if (h != null) { try { h(); } catch { } }
+                return HardwareOpResult.Ok("已保存自定义预设：「" + cleanName + "」");
+            }
         }
 
         public HardwareOpResult ExecuteQuickAction(string actionKey)
         {
-            if (actionKey == "game_ready")
+            lock (_commands)
             {
-                ApplyPreset("gpu_priority", "一键游戏开黑");
-                AutomationEngine.TrySwitchHighestRefreshRate(this);
-                SetWinKeyLock(true);
-                _sys.TrimMemoryWorkingSets();
-                RaiseNotice("一键开黑就绪：GPU 优先 + 最高刷新率 + 锁 Win 键 + 清理内存", AlertSeverity.Success);
-                return HardwareOpResult.Ok("一键开黑已就绪");
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                if (_cleanCreek.IsActive) return HardwareOpResult.Fail("请先停止除尘");
+                if (!Advanced && actionKey != "cool_purge" && actionKey != "fan_auto") return AdvancedOnly();
+                if (actionKey == "game_ready")
+                {
+                    HardwareOpResult apply=ApplyPreset("gpu_priority","游戏加速");
+                    if (!apply.Success) return apply;
+                    AutomationEngine.TrySwitchHighestRefreshRate(this);
+                    if (!IsSimulationMode) _sys.TrimMemoryWorkingSets();
+                    if (!IsSimulationMode) RaiseNotice("游戏加速设置已提交", AlertSeverity.Info);
+                    return HardwareOpResult.Ok("一键开黑已就绪");
+                }
+                if (actionKey == "silent_library")
+                {
+                    HardwareOpResult apply=ApplyPreset("eco","静音模式");
+                    if (!apply.Success) return apply;
+                    AutomationEngine.TrySwitchLowestRefreshRate(this);
+                    _config.Lighting.Enabled = false;
+                    ApplyLighting();
+                    _config.EcoQoS.Enabled = true;
+                    SaveConfigQuiet();
+                    if (!IsSimulationMode) RaiseNotice("静音设置已提交", AlertSeverity.Info);
+                    return HardwareOpResult.Ok("一键图书馆静音已生效");
+                }
+                if (actionKey == "cool_purge") return ToggleMaxCoolFan();
+                if (actionKey == "fan_auto") return ApplyFanSettings(FanControlMode.AutoBios,0,0);
+                return HardwareOpResult.Fail("未知快捷操作");
             }
-            if (actionKey == "silent_library")
-            {
-                ApplyPreset("eco", "一键图书馆静音");
-                AutomationEngine.TrySwitchLowestRefreshRate(this);
-                _config.Lighting.Enabled = false;
-                ApplyLighting();
-                _config.EcoQoS.Enabled = true;
-                SaveConfigQuiet();
-                RaiseNotice("一键静音就绪：超静音续航 + 60Hz + 关键盘灯 + EcoQoS", AlertSeverity.Success);
-                return HardwareOpResult.Ok("一键图书馆静音已生效");
-            }
-            if (actionKey == "cool_purge")
-            {
-                _sys.TrimMemoryWorkingSets();
-                ApplyFanSettings(FanControlMode.ManualFixed, 50, 50);
-                RaiseOsd("一键强冷清理", "内存已释放 · 双扇 5000 RPM 强冷");
-                RaiseNotice("已释放内存并开启双扇 5000 RPM 强冷（降温后可切回自动）", AlertSeverity.Info);
-                return HardwareOpResult.Ok("一键强冷清理已执行");
-            }
-            return HardwareOpResult.Fail("未知快捷操作");
         }
 
-        private int _preBoostFanMode = -1;
-        private int _preBoostManualCpu = 0;
-        private int _preBoostManualGpu = 0;
-
-        /// <summary>
-        /// 游戏局内/托盘实时步进调整双扇转速（如 +5 / -5 即 +-500 RPM），安全钳位在 1500..5400 RPM 并弹 OSD 提示。
-        /// </summary>
         public HardwareOpResult AdjustFanSpeedStep(int delta100Rpm)
+        {
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands) return AdjustFanSpeedLocked(delta100Rpm);
+        }
+
+        private HardwareOpResult AdjustFanSpeedLocked(int delta100Rpm)
         {
             TelemetrySnapshot s = Latest;
             PresetProfile p = _config.GetActivePreset();
@@ -934,40 +1383,38 @@ namespace Omen8F06Hub.Services
                 ? p.ManualFanGpu100Rpm
                 : Math.Max(HardwareConstants.FanMinNonZero100Rpm, (int)Math.Round((s != null ? s.FanGpuRpm : 2400) / 100.0));
 
+            if (_boost) baseCpu = baseGpu = 50;
             int nextCpu = Math.Max(HardwareConstants.FanMinNonZero100Rpm, Math.Min(HardwareConstants.FanMaxSafe100Rpm, baseCpu + delta100Rpm));
             int nextGpu = Math.Max(HardwareConstants.FanMinNonZero100Rpm, Math.Min(HardwareConstants.FanMaxSafe100Rpm, baseGpu + delta100Rpm));
 
             HardwareOpResult res = ApplyFanSettings(FanControlMode.ManualFixed, nextCpu, nextGpu);
-            RaiseOsd(
-                string.Format("手动调扇 · {0} / {1} RPM", nextCpu * 100, nextGpu * 100),
-                string.Format("CPU {0}°C · GPU {1}°C · 95°C/87°C 高温兜底生效中", s != null ? s.CpuTempC : 0, s != null ? s.GpuTempC : 0));
+            if (!res.Success) { RaiseNotice(res.UserMessage,AlertSeverity.Warning); return res; }
+            RaiseOsd("手动调速", res.UserMessage);
             return res;
         }
 
-        /// <summary>
-        /// 一键在「5000 RPM 双扇强冷」与「恢复智能曲线/原模式」之间快速切换（游戏内热键 Ctrl+Alt+F）。
-        /// </summary>
+        // Boost is a temporary override. Never replace a saved curve or a user's fixed RPM.
         public HardwareOpResult ToggleMaxCoolFan()
         {
-            PresetProfile p = _config.GetActivePreset();
-            bool isMaxNow = ((FanControlMode)p.FanModeInt == FanControlMode.ManualFixed && p.ManualFanCpu100Rpm >= 48);
-            if (isMaxNow)
+            lock (_commands)
             {
-                FanControlMode restore = (_preBoostFanMode >= 0 && _preBoostFanMode != (int)FanControlMode.ManualFixed)
-                    ? (FanControlMode)_preBoostFanMode
-                    : FanControlMode.OfficialPerformanceCurve;
-                HardwareOpResult r = ApplyFanSettings(restore, _preBoostManualCpu, _preBoostManualGpu);
-                RaiseOsd("风扇已恢复智能曲线", "已退出强冷模式，按温度自动安静调速");
-                return r;
-            }
-            else
-            {
-                _preBoostFanMode = p.FanModeInt;
-                _preBoostManualCpu = p.ManualFanCpu100Rpm;
-                _preBoostManualGpu = p.ManualFanGpu100Rpm;
-                HardwareOpResult r = ApplyFanSettings(FanControlMode.ManualFixed, 50, 50);
-                RaiseOsd("双扇强冷已开启 · 5000 RPM", "按 Ctrl+Alt+F 可随时恢复智能曲线");
-                return r;
+                if (_disposed || _cleanCreek.IsActive) return HardwareOpResult.Fail("当前不能切换强冷");
+                _boost = !_boost;
+                _fanRevision++;
+                _forceWmiRefresh = true;
+                PollCore(true);
+                if (!string.IsNullOrEmpty(_fanError))
+                {
+                    _boost = !_boost;
+                    _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
+                    return HardwareOpResult.Fail(_fanError);
+                }
+                string message = _sensorHold ? "正在等待有效温度，暂由 BIOS 控扇" :
+                    _fanEngine.Protected ? "高温保护正在接管风扇" :
+                    _boost ? "双扇目标 5000 RPM，再点一次恢复" : "已恢复原有风扇策略";
+                RaiseOsd(_boost ? "强冷" : "退出强冷", message);
+                if (Advanced || _sensorHold) RaiseNotice(message, _sensorHold ? AlertSeverity.Warning : AlertSeverity.Info);
+                return HardwareOpResult.Ok(message, IsSimulationMode);
             }
         }
 
@@ -978,6 +1425,7 @@ namespace Omen8F06Hub.Services
         {
             try
             {
+                if (IsSimulationMode) return HardwareOpResult.Fail("模拟模式不会结束真实进程");
                 int killed = 0;
                 System.Diagnostics.Process[] ps = System.Diagnostics.Process.GetProcessesByName("OmenCommandCenterBackground");
                 for (int i = 0; i < ps.Length; i++)
@@ -1003,100 +1451,121 @@ namespace Omen8F06Hub.Services
 
         public HardwareOpResult ApplyFanSettings(FanControlMode mode, int manualCpu100, int manualGpu100)
         {
-            PresetProfile p = _config.GetActivePreset();
-            p.FanModeInt = (int)mode;
-            p.ManualFanCpu100Rpm = ConfigStore.SanitizeFanSpeed(manualCpu100);
-            p.ManualFanGpu100Rpm = ConfigStore.SanitizeFanSpeed(manualGpu100);
-            _fanEngine.ResetState();
-            _lastSentFanCpu100 = -1;
-            _lastSentFanGpu100 = -1;
-            SaveConfigQuiet();
-            RunThermalAndFanControlTick();
-            return HardwareOpResult.Ok("风扇策略已更新", IsSimulationMode);
+            if (!Advanced && mode != FanControlMode.AutoBios) return AdvancedOnly();
+            lock (_commands)
+            {
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.GetActivePreset();
+                if (_cleanCreek.IsActive) return HardwareOpResult.Fail("请先停止除尘");
+                bool wasBoost = _boost;
+                int oldMode = p.FanModeInt, oldCpu = p.ManualFanCpu100Rpm, oldGpu = p.ManualFanGpu100Rpm;
+                _boost = false;
+                p.FanModeInt = (int)mode;
+                p.ManualFanCpu100Rpm = ConfigStore.SanitizeFanSpeed(manualCpu100);
+                p.ManualFanGpu100Rpm = ConfigStore.SanitizeFanSpeed(manualGpu100);
+                _fanEngine.ResetState();
+                _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
+                _forceWmiRefresh = true;
+                _fanRevision++;
+                PollCore(true);
+                if (!string.IsNullOrEmpty(_fanError))
+                {
+                    _boost = wasBoost;
+                    p.FanModeInt = oldMode; p.ManualFanCpu100Rpm = oldCpu; p.ManualFanGpu100Rpm = oldGpu;
+                    _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
+                    return HardwareOpResult.Fail(_fanError);
+                }
+                SaveConfigQuiet();
+                if (_sensorHold) return HardwareOpResult.Ok("测温暂不可用，已交给 BIOS，读数恢复后重试", IsSimulationMode);
+                if (_fanEngine.Protected) return HardwareOpResult.Ok("策略已保存，当前仍由高温保护接管", IsSimulationMode);
+                if (mode == FanControlMode.ManualFixed)
+                    return HardwareOpResult.Ok(string.Format("目标 CPU {0} / GPU {1}",
+                        p.ManualFanCpu100Rpm == 0 ? "自动" : (p.ManualFanCpu100Rpm*100)+" RPM",
+                        p.ManualFanGpu100Rpm == 0 ? "自动" : (p.ManualFanGpu100Rpm*100)+" RPM"), IsSimulationMode);
+                return HardwareOpResult.Ok("风扇策略已更新", IsSimulationMode);
+            }
         }
 
         public HardwareOpResult SetBatteryHealthCare(bool enableMaxHealth)
         {
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _simBhmOn = enableMaxHealth;
-                PollTelemetryTick();
-                return HardwareOpResult.Ok(string.Format("[模拟] Battery Health Manager 已切换为 {0}",
-                    enableMaxHealth ? "开启养护 (约 80% 上限)" : "关闭养护 (100% 满充)"), true);
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                if (IsSimulationMode)
+                {
+                    _simBhmOn = enableMaxHealth;
+                    PollTelemetryTick();
+                    return HardwareOpResult.Ok(string.Format("[模拟] Battery Health Manager 已切换为 {0}",
+                        enableMaxHealth ? "开启养护 (约 80% 上限)" : "关闭养护 (100% 满充)"), true);
+                }
+                HardwareOpResult res = _biosSettings.SetBatteryHealthCare(enableMaxHealth);
+                if (res.Success)
+                {
+                    _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
+                    PollTelemetryTick();
+                }
+                return res;
             }
-            HardwareOpResult res = _biosSettings.SetBatteryHealthCare(enableMaxHealth);
-            if (res.Success)
-            {
-                _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
-                PollTelemetryTick();
-            }
-            return res;
         }
 
         public HardwareOpResult SetGraphicsMode(GraphicsMode target)
         {
-            string valErr;
-            if (!SafetyGuard.ValidateGraphicsModeTarget(target, out valErr))
-                return HardwareOpResult.Fail(valErr);
-
-            if (IsSimulationMode)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                _simGfxMode = target;
-                PollTelemetryTick();
-                return HardwareOpResult.Ok(string.Format("[模拟] 已写入 BIOS 显卡模式 {0}（实机需重启生效）",
-                    HardwareConstants.GetGraphicsModeDisplayName(target)), true);
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                string valErr;
+                if (!SafetyGuard.ValidateGraphicsModeTarget(target, out valErr))
+                    return HardwareOpResult.Fail(valErr);
+
+                if (IsSimulationMode)
+                {
+                    _simGfxMode = target;
+                    PollTelemetryTick();
+                    return HardwareOpResult.Ok(string.Format("[模拟] 已写入 BIOS 显卡模式 {0}（实机需重启生效）",
+                        HardwareConstants.GetGraphicsModeDisplayName(target)), true);
+                }
+                HardwareOpResult res = _wmi.SetGraphicsMode(target);
+                if (res.Success) _cachedGfxMode = target;
+                return res;
             }
-            HardwareOpResult res = _wmi.SetGraphicsMode(target);
-            if (res.Success) _cachedGfxMode = target;
-            return res;
         }
 
         public HardwareOpResult ApplyLighting()
         {
-            SaveConfigQuiet();
-            return _lighting.Apply(_config.Lighting, IsSimulationMode, Latest.WdlLightingEnabled);
+            lock (_commands)
+            {
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                SaveConfigQuiet();
+                return _lighting.Apply(_config.Lighting, IsSimulationMode, Latest.WdlLightingEnabled);
+            }
         }
 
         public HardwareOpResult ApplyCurveOptimizer()
         {
-            SaveConfigQuiet();
-            return _coManager.ApplyConfig(_config.CurveOptimizer, IsSimulationMode);
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
+            {
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                SaveConfigQuiet();
+                return _coManager.ApplyConfig(_config.CurveOptimizer, IsSimulationMode);
+            }
         }
 
         public HardwareOpResult ResetCurveOptimizer()
         {
-            _config.CurveOptimizer.Enabled = false;
-            _config.CurveOptimizer.AllCoreOffset = 0;
-            for (int i = 0; i < _config.CurveOptimizer.PerCoreOffsets.Length; i++)
-                _config.CurveOptimizer.PerCoreOffsets[i] = 0;
-            SaveConfigQuiet();
-            return _coManager.ResetToZero(IsSimulationMode);
-        }
-
-        public void SetForceSimulationMode(bool enable)
-        {
-            _config.ForceSimulationMode = enable;
-            SaveConfigQuiet();
-            if (enable) SyncSimFromActivePreset();
-            else if (_isAdmin)
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
             {
-                if (!_wmi.IsAvailable) _wmi.Initialize();
-                if (!_pawnIo.SmuReady || !_pawnIo.MsrReady) _pawnIo.InitializeAll();
-                _forceWmiRefresh = true;
-                _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
-                GraphicsMode gm;
-                if (_wmi.TryGetGraphicsMode(out gm)) _cachedGfxMode = gm;
-                HpWmiGpuPowerReadback gpr;
-                if (_wmi.TryGetGpuPowerState(out gpr))
-                {
-                    _cachedDState = gpr.DState;
-                    _cachedGpst = gpr.Gpst;
-                }
-                _hooks.StartSystemMonitors(true);
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                _config.CurveOptimizer.Enabled = false;
+                _config.CurveOptimizer.AllCoreOffset = 0;
+                for (int i = 0; i < _config.CurveOptimizer.PerCoreOffsets.Length; i++)
+                    _config.CurveOptimizer.PerCoreOffsets[i] = 0;
+                SaveConfigQuiet();
+                return _coManager.ResetToZero(IsSimulationMode);
             }
-            PollTelemetryTick();
-            RaiseNotice(enable ? "已切换至安全模拟模式（暂停硬件写入）"
-                : (_isAdmin ? "已恢复实机硬件控制模式" : "当前非管理员权限，仍保持安全模拟模式"), AlertSeverity.Info);
         }
 
         public void ResetAllCircuitBreakers()
@@ -1123,7 +1592,7 @@ namespace Omen8F06Hub.Services
                     break;
                 }
             }
-            ApplyPreset(_config.Presets[idx].Id);
+            QueuePreset(_config.Presets[idx].Id);
         }
 
         private void SyncSimFromActivePreset()
@@ -1195,51 +1664,100 @@ namespace Omen8F06Hub.Services
 
         private void OnPowerDebounceElapsed(object state)
         {
-            if (_disposed) return;
-            try
+            lock (_commands)
             {
-                BatteryTelemetry bt = _sys.ReadBattery();
-                if (!ShouldCommitPowerChange(_lastPowerOnline, bt.PowerOnline))
+                if (_disposed) return;
+                try
                 {
-                    AppLogger.Info("POWER", string.Format("检测到 <{0}s 瞬态电源抖动，当前仍为 {1}，已自动忽略",
-                        PowerChangeDebounceMs / 1000, bt.PowerOnline ? "AC 交流供电" : "电池供电"));
-                    return;
+                    BatteryTelemetry bt = _sys.ReadBattery();
+                    if (!ShouldCommitPowerChange(_lastPowerOnline, bt.PowerOnline))
+                    {
+                        AppLogger.Info("POWER", string.Format("检测到 <{0}s 瞬态电源抖动，当前仍为 {1}，已自动忽略",
+                            PowerChangeDebounceMs / 1000, bt.PowerOnline ? "AC 交流供电" : "电池供电"));
+                        return;
+                    }
+                    _lastPowerOnline = bt.PowerOnline;
+                    if (!Advanced) return;
+                    if (_config.Automation != null && _config.Automation.Enabled && _config.Automation.AutoAcBatterySwitch)
+                    {
+                        _automation.HandlePowerLineChanged(this, bt.PowerOnline);
+                    }
+                    else if (_config.AutoSwitchOnAcChange)
+                    {
+                        string target = bt.PowerOnline ? _config.AcPresetId : _config.BatteryPresetId;
+                        AppLogger.Info("POWER", string.Format("电源状态稳定变更为 {0}，自动切换预设 -> {1}",
+                            bt.PowerOnline ? "AC 交流供电" : "电池供电", target));
+                        ApplyPreset(target);
+                    }
                 }
-                _lastPowerOnline = bt.PowerOnline;
-                if (_config.Automation != null && _config.Automation.Enabled && _config.Automation.AutoAcBatterySwitch)
+                catch (Exception ex)
                 {
-                    _automation.HandlePowerLineChanged(this, bt.PowerOnline);
-                }
-                else if (_config.AutoSwitchOnAcChange)
-                {
-                    string target = bt.PowerOnline ? _config.AcPresetId : _config.BatteryPresetId;
-                    AppLogger.Info("POWER", string.Format("电源状态稳定变更为 {0}，自动切换预设 -> {1}",
-                        bt.PowerOnline ? "AC 交流供电" : "电池供电", target));
-                    ApplyPreset(target);
+                    AppLogger.Warn("POWER", "电源防抖回调处理异常", ex.Message);
                 }
             }
-            catch (Exception ex)
+        }
+
+        private void OnSuspending()
+        {
+            if (IsSimulationMode || _disposed) return;
+            lock (_commands)
             {
-                AppLogger.Warn("POWER", "电源防抖回调处理异常", ex.Message);
+                if (_disposed || _guardFailed) return;
+                _suspendedTicks=0;
+                _suspended=true;
+                _lighting.StopAnimation();
+                if (_cleanCreek.IsActive && !StopCleaning().Success)
+                {
+                    AbortGuard("休眠前除尘未能停止"); return;
+                }
+                if (_guard.OwnsFan && !ReleaseFan().Success)
+                {
+                    AbortGuard("休眠前未能恢复 BIOS 控扇"); return;
+                }
+                _boost=false;
+                _lastSentFanCpu100=_lastSentFanGpu100=-1;
+                _guard.Pulse();
             }
         }
 
         private void OnHooksResumed()
         {
-            if (IsSimulationMode) return;
+            if (IsSimulationMode || _disposed) return;
+            _suspended=true;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                Thread.Sleep(2500);
-                if (_disposed) return;
-                _wmi.Initialize();
-                ApplyPreset(_config.ActivePresetId);
+                Thread.Sleep(2000);
+                lock(_commands)
+                {
+                    if (_disposed || _guardFailed) return;
+                    try
+                    {
+                        if (!GuardHealthy || !IsSupportedBoard(_sys.ReadEnvironmentConflicts().BoardProduct) || !_wmi.Initialize())
+                        { AbortGuard("唤醒后主板或控制通道校验失败。"); return; }
+                        _forceWmiRefresh=true;
+                        PollCore(false);
+                        if (!ValidPreflight(Latest,_freshCpu,_freshGpu)) { AbortGuard("唤醒后测温或风扇读数不可用。"); return; }
+                        _lastSentFanCpu100=_lastSentFanGpu100=-1;
+                        _lastFamcAuto=true;
+                        _suspendedTicks=0;
+                        _suspended=false;
+                        _guard.Arm();
+                        PollCore(true);
+                        _guard.Pulse();
+                        if (_config.Lighting.Enabled && _config.Lighting.UseDojoAnimation)
+                            _lighting.Apply(_config.Lighting,false,Latest.WdlLightingEnabled);
+                    }
+                    catch(Exception ex) { AbortGuard("恢复温控失败。" + ex.Message); }
+                }
             });
         }
 
         public void SaveConfigQuiet()
         {
             string err;
-            if (!ConfigStore.Save(_config, out err))
+            if (!Advanced) _storage.MergeStandard(_config);
+            if (_isolated) { ConfigStore.Sanitize(_storage); return; }
+            if (!ConfigStore.Save(_storage, out err, IsSimulationMode))
                 AppLogger.Warn("CONFIG", "保存配置失败", err);
         }
 
@@ -1252,64 +1770,65 @@ namespace Omen8F06Hub.Services
         private void RaiseOsd(string title, string subtitle)
         {
             if (_config != null && _config.Overlay != null && !_config.Overlay.OsdEnabled) return;
+            if (IsSimulationMode && !title.StartsWith("[模拟]")) title="[模拟] "+title;
             Action<string, string> h = OsdTriggered;
             if (h != null) { try { h(title, subtitle); } catch { } }
         }
 
         /// <summary>
-        /// 退出或未捕获异常时的硬件安全兜底：
-        ///   - 若正在除尘则立即发送 127 停机；
-        ///   - 若配置开启 RestoreAutoFanOnExit（默认开启）则释放手动风扇锁回退 BIOS 自动；
-        ///   - 卸载 WinLock 键盘钩子、清除 CO 看门狗挂起标志。
+        /// Clean shutdown disarms the companion only after a successful return to firmware control.
         /// </summary>
         public void RestoreSafeHardwareState()
         {
+            try { _lighting.Dispose(); } catch { }
+            bool safe=true;
             try
             {
-                if (_cleanCreek.IsActive) _cleanCreek.Stop();
-            }
-            catch { }
-
-            try
-            {
-                if (!IsSimulationMode && _config != null && _config.RestoreAutoFanOnExit && _wmi.IsAvailable)
+                if (_cleanCreek.IsActive) safe=StopCleaning().Success;
+                if (!_fanReleasedForRestart && _liveReady && _guard!=null && !_guard.Tripped)
                 {
-                    _wmi.SetFanSpeed100Rpm(0, 0);
-                    _wmi.SetMaxFanOrKeepalive(false);
-                    AppLogger.Audit("SAFE_EXIT", "已安全释放手动控扇并交回 BIOS 自动温控");
+                    var released=ReleaseFan();
+                    safe &= released.Success;
+                    if (released.Success) AppLogger.Audit("SAFE_EXIT","固件接受自动风扇恢复请求");
+                    else AppLogger.Warn("SAFE_EXIT",released.UserMessage);
                 }
             }
-            catch { }
+            catch(Exception ex) { safe=false; AppLogger.Warn("SAFE_EXIT","恢复请求出现异常",ex.Message); }
+            if (!safe && _guard!=null) _guard.Rescue();
 
-            try { _coManager.OnCleanShutdown(); } catch { }
+            try { if (Advanced && _liveReady) _coManager.OnCleanShutdown(); } catch { }
+            _config.WinLockEnabled = false;
             try { _hooks.SetWinKeyLock(false); } catch { }
-            try { _lighting.Dispose(); } catch { }
             try { _procOpt.Dispose(); } catch { }
             try { _localApi.Dispose(); } catch { }
         }
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-            if (_loopTimer != null)
+            lock (_commands)
             {
-                try { _loopTimer.Dispose(); } catch { }
-                _loopTimer = null;
-            }
-            lock (_powerDebounceLock)
-            {
-                if (_powerDebounceTimer != null)
+                if (_disposed) return;
+                _disposed = true;
+                if (_loopTimer != null)
                 {
-                    try { _powerDebounceTimer.Dispose(); } catch { }
-                    _powerDebounceTimer = null;
+                    try { _loopTimer.Dispose(); } catch { }
+                    _loopTimer = null;
                 }
+                lock (_powerDebounceLock)
+                {
+                    if (_powerDebounceTimer != null)
+                    {
+                        try { _powerDebounceTimer.Dispose(); } catch { }
+                        _powerDebounceTimer = null;
+                    }
+                }
+                RestoreSafeHardwareState();
+                try { _hooks.Dispose(); } catch { }
+                try { _pawnIo.Dispose(); } catch { }
+                try { _nvml.Dispose(); } catch { }
+                try { _wmi.Dispose(); } catch { }
+                if (_guard!=null) _guard.Dispose();
             }
-            RestoreSafeHardwareState();
-            try { _hooks.Dispose(); } catch { }
-            try { _pawnIo.Dispose(); } catch { }
-            try { _nvml.Dispose(); } catch { }
-            try { _wmi.Dispose(); } catch { }
         }
     }
 }

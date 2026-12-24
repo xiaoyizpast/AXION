@@ -2,11 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Web.Script.Serialization;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
 
-namespace Omen8F06Hub.Tests
+namespace AXION.Tests
 {
     /// <summary>
     /// 内置全自动安全护栏、算法不变量与模拟集成自检套件 (--selftest)。
@@ -37,10 +37,24 @@ namespace Omen8F06Hub.Tests
             RunTest(results, "11. HardwareCoordinator 全流程模拟模式集成（预设/除尘/CO/安全退出）", TestSimulatedCoordinatorFlow);
             RunTest(results, "12. 零 EC 抢占安全（AMD SMN 温度解码 / 4s 电源防抖 / 多屏防黑屏默认策略）", TestZeroEcConflictAndPowerDebounce);
 
+            RunTest(results, "13. 切换预设及传感器掉线时保留高温保护", TestProtectionLatch);
+            RunTest(results, "14. 除尘拒绝过期或缺失读数、重复启动及运行期过热", TestCleanCreekInterlocks);
+            RunTest(results, "15. IR 临时降功耗的迟滞、恢复与预设隔离", TestTemporaryPowerReduction);
+            RunTest(results, "16. 主板白名单、模拟隔离及连续保存自定义预设", TestSessionGuards);
+            RunTest(results, "17. 动效首帧与持续输出通道、全黑底色、分区反转和模拟隔离", TestLightingOutput);
+            RunTest(results, "18. 灯效通道回退、忙时跳帧、连续失败暂停及重新发送", TestLightingFailures);
+            RunTest(results, "19. 普通四档、旧版配置隔离、高级协议版本与操作限制", TestStandardMode);
+            RunTest(results, "20. 强冷反复切换、手动双扇独立值与跨档退出", TestBoostToggle);
+            RunTest(results, "21. 风扇起转宽限、实际转速偏差与重试上限", TestFanReadback);
+            RunTest(results, "22. 自定义曲线插值、双扇同步、传感器异常和热保护", TestUserCurves);
+            RunTest(results, "23. 发布版 Win 键默认关闭及旧配置迁移", TestReleaseDefaults);
+            RunTest(results, "24. 实机准入拒绝过期、缺失、异常和未授权采样", TestLivePreflight);
+            RunTest(results, "25. 隔离守护进程心跳、超时、除尘保护与正常退出", TestGuardLifecycle);
+            RunTest(results, "26. AXION 配置迁移、机型隔离与授权重置", TestAxionImport);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
-            sb.AppendLine("  OMEN 8F06 Hub 内置安全与核心算法自动化自检报告");
+            sb.AppendLine("  AXION 内置安全与核心算法自动化自检报告");
             sb.AppendLine("======================================================================");
             for (int i = 0; i < results.Count; i++)
             {
@@ -268,12 +282,8 @@ namespace Omen8F06Hub.Tests
 
         private static void TestSimulatedCoordinatorFlow()
         {
-            bool prevSuppress = ConfigStore.SuppressDiskWrites;
-            ConfigStore.SuppressDiskWrites = true;
-            try
-            {
-                AppConfig cfg = new AppConfig { ForceSimulationMode = true };
-                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true))
+                AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true, true))
                 {
                     coord.Initialize();
                     Assert(coord.IsSimulationMode, "必须运行于安全模拟模式");
@@ -285,8 +295,8 @@ namespace Omen8F06Hub.Tests
                     Assert(coord.ExecuteQuickAction("game_ready").Success, "一键开黑快捷操作失败");
                     Assert(coord.AdjustFanSpeedStep(5).Success, "局内风扇 +500 RPM 调整失败");
                     Assert(coord.AdjustFanSpeedStep(-99).Success && coord.Config.GetActivePreset().ManualFanCpu100Rpm == HardwareConstants.FanMinNonZero100Rpm, "局内风扇降速下限钳位失败");
-                    Assert(coord.ToggleMaxCoolFan().Success && coord.Config.GetActivePreset().ManualFanCpu100Rpm == 50, "一键强冷切换失败");
-                    Assert(coord.ToggleMaxCoolFan().Success && coord.Config.GetActivePreset().FanModeInt != (int)FanControlMode.ManualFixed, "一键退出强冷恢复曲线失败");
+                    Assert(coord.ToggleMaxCoolFan().Success && coord.IsBoostActive && coord.Latest.TargetFanCpu100Rpm == 50, "一键强冷切换失败");
+                    Assert(coord.ToggleMaxCoolFan().Success && !coord.IsBoostActive && coord.Latest.TargetFanCpu100Rpm == 15, "退出强冷未恢复之前手动值");
                     Assert(coord.SaveCurrentAsCustomPreset("自检自定义档").Success && coord.Config.Presets.Count == 6, "保存自定义预设失败");
                     Assert(ProcessOptimizerService.NormalizeProcName("cs2.exe") == "cs2", "进程名规范化失败");
                     Assert(coord.ApplyPreset("eco").Success, "模拟切静音续航预设失败");
@@ -304,10 +314,378 @@ namespace Omen8F06Hub.Tests
                     Assert(coord.ApplyCurveOptimizer().Success && coord.CoManager.ActiveAllCoreOffset == -10, "模拟 CO 应用失败");
                     Assert(coord.ResetCurveOptimizer().Success && !coord.CoManager.IsActive, "模拟 CO 复位失败");
                 }
-            }
-            finally
+        }
+
+        private static void TestProtectionLatch()
+        {
+            var engine = new FanCurveEngine();
+            var cfg = new AppConfig();
+            Func<int, int, bool, bool> hot = (cpu, gpu, available) =>
+                engine.Evaluate(FanControlMode.AutoBios, cpu, gpu, 32, available, cfg, 0, 0).ThermalOverrideActive;
+            Assert(hot(96, 60, true), "CPU 过热未接管");
+            engine.ResetState();
+            Assert(hot(91, 60, true) && hot(0, 60, true), "重置或无效温度不应解除保护");
+            Assert(!hot(85, 60, true), "降温后未解除 CPU 保护");
+            Assert(hot(75, 90, true) && hot(75, 0, false), "GPU 掉线不应解除高温保护");
+            Assert(!hot(75, 75, true), "降温后未解除 GPU 保护");
+        }
+
+        private static void TestCleanCreekInterlocks()
+        {
+            var ctrl = new CleanCreekController(null);
+            var snap = new TelemetrySnapshot { PowerOnline = true, CpuTempC = 50, GpuAvailable = true,
+                GpuTempC = 45, IrTempC = 34, Timestamp = DateTime.Now.AddSeconds(-10) };
+            Assert(!ctrl.Start(snap, true).Success, "过期读数应被拒绝");
+            snap.Timestamp = DateTime.Now;
+            snap.IrTempC = 0;
+            Assert(!ctrl.Start(snap, true).Success, "缺失的 IR 温度应被拒绝");
+            snap.IrTempC = 34;
+            Assert(ctrl.Start(snap, true).Success && !ctrl.Start(snap, true).Success, "必须防止重复启动");
+            snap.GpuTempC = 90;
+            ctrl.TickCheck(snap, null);
+            Assert(!ctrl.IsActive, "GPU 过热时未停止除尘");
+            snap.GpuTempC = 45;
+            Assert(ctrl.Start(snap, true).Success, "恢复后应允许启动");
+            snap.IrTempC = 55;
+            ctrl.TickCheck(snap, null);
+            Assert(!ctrl.IsActive, "IR 过热时未停止除尘");
+        }
+
+        private static void TestTemporaryPowerReduction()
+        {
+            var cfg = new AppConfig { ActivePresetId = "balanced", IrPl1ProtectionEnabled = true, IrThrottleThresholdC = 52 };
+            var p = cfg.GetActivePreset();
+            int reduction = 0;
+            int[] temperatures = { 53, 53, 0, 50, 46, 46 };
+            int[] targets = { 50, 45, 45, 45, 50, 55 };
+            for (int i = 0; i < targets.Length; i++)
             {
-                ConfigStore.SuppressDiskWrites = prevSuppress;
+                reduction = HardwareCoordinator.NextReduction(reduction, temperatures[i], cfg);
+                Assert(p.CpuPl1W == 55 && p.CpuPl1W - reduction == targets[i], "临时降功耗或恢复值不符");
+            }
+            cfg.IrPl1ProtectionEnabled = false;
+            Assert(HardwareCoordinator.NextReduction(10, 54, cfg) == 0, "关闭保护后应清除临时限制");
+        }
+
+        private static void TestSessionGuards()
+        {
+            Assert(HardwareCoordinator.IsSupportedBoard("8f06") && !HardwareCoordinator.IsSupportedBoard("8F07")
+                && !HardwareCoordinator.IsSupportedBoard(null) && !HardwareCoordinator.IsSupportedBoard(""), "主板校验失败");
+            var cfg = new AppConfig { AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+            using (var coord = new HardwareCoordinator(cfg, true, true))
+            {
+                coord.Initialize();
+                Assert(coord.IsSimulationMode, "测试会话必须使用模拟模式");
+                byte initial = cfg.GetActivePreset().ThermalModeByte;
+                Assert(!coord.ApplyThermalModeOnly((ThermalMode)0x32).Success &&
+                    cfg.GetActivePreset().ThermalModeByte == initial, "无效的模式不应写入预设");
+                Assert(coord.SaveCurrentAsCustomPreset("A").Success, "保存 A 失败");
+                string id = cfg.ActivePresetId;
+                Assert(coord.SaveCurrentAsCustomPreset("B").Success && cfg.ActivePresetId != id &&
+                    cfg.GetActivePreset().Name == "B" && cfg.FindPreset(id).Name == "A", "连续保存不应覆盖预设");
+                Assert(coord.SetWinKeyLock(true) && coord.Latest.WinKeyLocked && !coord.Hooks.IsWinLocked,
+                    "模拟 Win 键锁不应安装键盘钩子");
+                Assert(coord.TrimMemoryNow().WasSimulated, "模拟环境不得修改进程工作集");
+                Assert(!coord.SetHttpApiEnabled(true, 5055).Success && !coord.TryStopOghConflictProcess().Success,
+                    "模拟环境不得启动本地 API 或关闭进程");
+            }
+        }
+
+        // Deterministic device and timer. The lighting tests never instantiate the WMI client.
+        private sealed class TestKeyboard : ILightingDevice
+        {
+            public bool RejectDojo, RejectBasic, RejectFrame, Busy;
+            public int DojoWrites, BasicWrites, Frames, Protocol, Interval, BrightnessWrites;
+            public byte[,] First;
+            public Action Tick;
+
+            public IDisposable Schedule(System.Threading.TimerCallback tick, object token, int interval)
+            {
+                Tick = delegate { tick(token); };
+                Interval = interval;
+                return null;
+            }
+
+            public HardwareOpResult SetLightingOff(int mode) { throw new Exception("未请求关灯"); }
+            public HardwareOpResult SetLightingBrightness(int pct)
+            {
+                BrightnessWrites++;
+                return HardwareOpResult.Ok("brightness");
+            }
+            public HardwareOpResult SetDojoStaticColors(byte[,] rgb, int brightness)
+            {
+                DojoWrites++;
+                First = rgb;
+                return RejectDojo ? HardwareOpResult.Fail("Dojo unavailable") : HardwareOpResult.Ok("Dojo");
+            }
+            public HardwareOpResult SetFourZoneStaticColors(byte[,] rgb, int brightness, int mode)
+            {
+                Assert(mode == 2, "兼容路径只能走 Basic");
+                BasicWrites++;
+                First = rgb;
+                return RejectBasic ? HardwareOpResult.Fail("Basic unavailable") : HardwareOpResult.Ok("Basic");
+            }
+            public bool WriteFourZoneFrameFast(byte[,] rgb, int brightness, int mode, out bool busy)
+            {
+                Frames++;
+                Protocol = mode;
+                busy = Busy;
+                return !RejectFrame && !Busy;
+            }
+        }
+
+        private static void TestLightingOutput()
+        {
+            var device = new TestKeyboard();
+            var cfg = new LightingConfig { UseDojoAnimation = true, ProtocolMode = 0, DojoEffectId = 4,
+                ZoneHexColors = new string[] { "#000000", "#000000", "#000000", "#000000" } };
+            using (var controller = new LightingController(device, device.Schedule))
+            {
+                int previews = 0;
+                controller.FrameRendered += delegate { previews++; };
+                Assert(controller.Apply(cfg, false, false).Success && device.DojoWrites == 1 &&
+                    device.BasicWrites == 0 && device.First[0,0] == 255, "自动模式必须从真实动效首帧开始写入 Dojo");
+                Assert(device.Interval >= 350 && cfg.ProtocolMode == 0, "Dojo 调度过快或覆盖了自动设置");
+                var stale = device.Tick;
+                device.Tick();
+                Assert(device.Protocol == 1 && previews == 2, "首帧和后续帧应使用同一通道");
+                cfg.ReverseZoneOrder = true;
+                cfg.ProtocolMode = 1;
+                Assert(controller.Apply(cfg, false, false).Success && device.First[3,0] == 255, "首帧物理反转失效");
+                stale();
+                Assert(device.Frames == 1 && previews == 3, "旧计时器污染了新会话");
+                cfg.ProtocolMode = 2;
+                Assert(controller.Apply(cfg, false, false).Success && device.BasicWrites == 1, "手选 Basic 未生效");
+                device.Tick();
+                Assert(device.Protocol == 2 && device.Interval == 150, "Basic 后续帧通道错误");
+                Assert(controller.Apply(cfg, true, false).WasSimulated, "模拟启动失败");
+                device.Tick();
+                Assert(device.Frames == 2 && device.DojoWrites == 2 && device.BasicWrites == 1 &&
+                    device.BrightnessWrites == 2 && previews == 7, "模拟动效不应写入设备");
+            }
+        }
+
+        private static void TestLightingFailures()
+        {
+            var device = new TestKeyboard { RejectDojo = true };
+            var cfg = new LightingConfig { UseDojoAnimation = true, ProtocolMode = 1 };
+            using (var controller = new LightingController(device, device.Schedule))
+            {
+                int previews = 0;
+                controller.FrameRendered += delegate { previews++; };
+                Assert(!controller.Apply(cfg, false, false).Success && device.BasicWrites == 0 &&
+                    !controller.IsAnimationRunning && previews == 0, "强制 Dojo 时不得悄悄切换通道");
+                cfg.ProtocolMode = 0;
+                device.RejectBasic = true;
+                Assert(!controller.Apply(cfg, false, false).Success && !controller.IsAnimationRunning,
+                    "首帧全部失败时不应显示正在播放");
+                device.RejectBasic = false;
+                Assert(controller.Apply(cfg, false, false).Success && device.Interval == 150, "自动回退失败");
+                device.Busy = true;
+                for (int i = 0; i < 7; i++) device.Tick();
+                Assert(device.Protocol == 2 && controller.IsAnimationRunning && previews == 1, "忙时应跳帧");
+                device.Busy = false;
+                device.Tick();
+                Assert(previews == 2 && !controller.WriteFault, "通道空闲后未恢复");
+                device.RejectFrame = true;
+                for (int i = 0; i < 3; i++) device.Tick();
+                Assert(!controller.IsAnimationRunning && controller.WriteFault && previews == 2,
+                    "连续写入失败后应暂停并停止推进预览");
+                device.RejectDojo = device.RejectFrame = false;
+                Assert(controller.Apply(cfg, false, false).Success && !controller.WriteFault, "手动重发未恢复");
+                device.Tick();
+                Assert(device.Protocol == 1 && previews == 4, "重发后未重新选择 Dojo");
+            }
+        }
+
+        private static void TestStandardMode()
+        {
+            var old = new AppConfig { ActivePresetId="gpu_priority", AdvancedModeEnabled=true };
+            old.GetActivePreset().ManualFanCpu100Rpm=50;
+            old.GetActivePreset().FanModeInt=(int)FanControlMode.ManualFixed;
+            old.CurveOptimizer.ApplyOnStartup=true;
+            old.Automation.Enabled=true;
+            Assert(!old.HasAdvancedAccess(),"缺少风险确认记录应进入普通模式");
+            old.AcceptedWarningVersion=AppConfig.ConsentRevision-1;
+            Assert(!old.HasAdvancedAccess(),"旧版风险条款不得授予新版高级权限");
+            using (var coord = new HardwareCoordinator(old,true,true))
+            {
+                coord.Initialize();
+                Assert(!coord.Advanced && coord.Config.Presets.Count==4 && !coord.Config.Automation.Enabled &&
+                    !coord.Config.CurveOptimizer.ApplyOnStartup, "不能继承高级启动项");
+                string[] names={"节能","平衡","狂暴","大师"};
+                byte[] firmware={0x30,0x30,0x31,0x04};
+                for(int i=0;i<4;i++)
+                {
+                    var p=coord.Config.Presets[i];
+                    Assert(p.Name==names[i] && p.ThermalModeByte==firmware[i] &&
+                        coord.ApplyPreset(p.Id).Success && coord.Config.GetActivePreset().FanModeInt==0, "普通调度映射异常");
+                }
+                Assert(!coord.AdjustFanSpeedStep(5).Success && !coord.ApplyFanSettings(FanControlMode.CustomCurve,0,0).Success
+                    && !coord.ApplyPowerLimitsOnly(90,95,100).Success && !coord.SaveCurrentAsCustomPreset("hidden").Success
+                    && !coord.ExecuteQuickAction("game_ready").Success && !coord.ApplyPreset("gpu_priority").Success,
+                    "普通模式不应经其他入口执行高级操作");
+                Assert(coord.ToggleMaxCoolFan().Success && coord.IsBoostActive &&
+                    coord.ApplyFanSettings(FanControlMode.AutoBios,0,0).Success && !coord.IsBoostActive,
+                    "普通模式应能强冷和恢复自动");
+                Assert(coord.Config.Presets.Count==4, "普通模式保存后不应补回第五档");
+                Assert(old.Presets.Count==5 && old.GetActivePreset().ManualFanCpu100Rpm==50 &&
+                    old.StandardPresetId=="unleashed", "普通模式覆盖了高级配置");
+            }
+            old.AcceptedWarningVersion=AppConfig.ConsentRevision;
+            var json=new JavaScriptSerializer();
+            var saved=json.Deserialize<AppConfig>(json.Serialize(old));
+            Assert(saved.HasAdvancedAccess(), "有效协议没有保存");
+            saved.AdvancedModeEnabled=false;
+            Assert(!saved.HasAdvancedAccess(),"关闭高级模式应立即撤销资格");
+        }
+
+        private static void TestBoostToggle()
+        {
+            var cfg = new AppConfig {AdvancedModeEnabled=true,AcceptedWarningVersion=AppConfig.ConsentRevision};
+            using (var coord = new HardwareCoordinator(cfg,true,true))
+            {
+                coord.Initialize();
+                Assert(coord.ApplyFanSettings(FanControlMode.ManualFixed,49,29).Success, "设置独立转速失败");
+                for(int i=0;i<4;i++)
+                {
+                    Assert(coord.ExecuteQuickAction("cool_purge").Success && coord.IsBoostActive &&
+                        coord.Latest.TargetFanCpu100Rpm==50 && coord.Latest.TargetFanGpu100Rpm==50, "高转速被误判为强冷");
+                    Assert(coord.ToggleMaxCoolFan().Success && !coord.IsBoostActive && coord.Latest.TargetFanCpu100Rpm==49 &&
+                        coord.Latest.TargetFanGpu100Rpm==29, "未恢复手动转速");
+                }
+                coord.ToggleMaxCoolFan();
+                Assert(coord.AdjustFanSpeedStep(-5).Success && !coord.IsBoostActive &&
+                    coord.Latest.TargetFanCpu100Rpm==45 && coord.Latest.TargetFanGpu100Rpm==45, "强冷切手动步进错误");
+                coord.ApplyFanSettings(FanControlMode.CustomCurve,0,0);
+                coord.ToggleMaxCoolFan(); coord.ToggleMaxCoolFan();
+                Assert(cfg.GetActivePreset().FanModeInt==(int)FanControlMode.CustomCurve, "强冷覆盖自定义曲线");
+                coord.ToggleMaxCoolFan(); coord.ApplyPreset("balanced");
+                Assert(!coord.IsBoostActive, "切预设时应清除临时强冷");
+            }
+        }
+
+        private static void TestFanReadback()
+        {
+            var check=new FanReadback();
+            DateTime start=DateTime.UtcNow;
+            check.Reset(start);
+            Assert(!check.ShouldReassert(start.AddSeconds(3),50,50,0,0), "起转期间不应重试");
+            int retries=0;
+            for(int i=5;i<60;i++)
+                if(check.ShouldReassert(start.AddSeconds(i),50,50,2200,5050)) retries++;
+            Assert(retries==2 && check.Mismatch, "偏低重发必须限制次数");
+            Assert(!check.ShouldReassert(start.AddSeconds(61),50,50,4920,4900) && !check.Mismatch, "恢复后应解除提示");
+            for(int i=70;i<80;i++)
+                Assert(!check.ShouldReassert(start.AddSeconds(i),20,20,5000,5000), "不能尝试压低固件保护转速");
+            check.Reset(start);
+            for(int i=70;i<80;i++)
+                Assert(!check.ShouldReassert(start.AddSeconds(i),50,50,-1,5000), "无效读数不应触发重发");
+        }
+
+        private static void TestUserCurves()
+        {
+            var cfg = new AppConfig {UseIrForFanCurve=false, FanSyncDual=false};
+            cfg.CustomCpuFanCurve=new List<FanCurvePoint>{new FanCurvePoint(40,20),new FanCurvePoint(80,40)};
+            cfg.CustomGpuFanCurve=new List<FanCurvePoint>{new FanCurvePoint(40,30),new FanCurvePoint(80,50)};
+            var engine = new FanCurveEngine();
+            Func<int,int,FanEvaluationResult> evaluate = (cpu,gpu) =>
+                engine.Evaluate(FanControlMode.CustomCurve,cpu,gpu,36,true,cfg,0,0);
+            var result=evaluate(60,60);
+            Assert(result.TargetCpu100Rpm==30 && result.TargetGpu100Rpm==40, "双曲线独立插值失败");
+            cfg.FanSyncDual=true; engine.ResetState(); result=evaluate(60,60);
+            Assert(result.TargetCpu100Rpm==40 && result.TargetGpu100Rpm==40, "同步应取较高档");
+            Assert(evaluate(0,60).ShouldUseBiosAuto && evaluate(96,60).ThermalOverrideActive &&
+                evaluate(0,60).ThermalOverrideActive, "曲线不能绕过测温与高温保护");
+        }
+
+        private static void TestReleaseDefaults()
+        {
+            var cfg=new AppConfig { SchemaVersion=2,WinLockEnabled=true,RestoreAutoFanOnExit=false,
+                AdvancedModeEnabled=true,AcceptedWarningVersion=AppConfig.ConsentRevision };
+            cfg.Automation.GameAutoWinLock=true;
+            ConfigStore.Sanitize(cfg);
+            Assert(!cfg.WinLockEnabled && !cfg.Automation.GameAutoWinLock && cfg.RestoreAutoFanOnExit,
+                "旧版自动锁键或禁止恢复风扇的标记未清理");
+            using (var coord=new HardwareCoordinator(cfg,true,true))
+            {
+                coord.Initialize();
+                Assert(coord.ExecuteQuickAction("game_ready").Success && !coord.Latest.WinKeyLocked,
+                    "游戏加速不应隐式锁键");
+                coord.SetWinKeyLock(true);
+                var json=new JavaScriptSerializer();
+                var saved=json.Deserialize<AppConfig>(json.Serialize(cfg));
+                Assert(!saved.WinLockEnabled && !saved.Automation.GameAutoWinLock,"Win 键锁不能跨会话继承");
+                Assert(!coord.GuardHealthy,"模拟模式不能启动实机守护");
+            }
+        }
+
+        private static void TestLivePreflight()
+        {
+            var s=new TelemetrySnapshot { CpuTempC=54, GpuAvailable=true,GpuTempC=46,
+                IsAdministrator=true,IsSimulationMode=false,Timestamp=DateTime.Now };
+            Assert(HardwareCoordinator.ValidPreflight(s,0,2000),"停转但有效的读数应通过");
+            Assert(!HardwareCoordinator.ValidPreflight(s,-1,2300) &&
+                !HardwareCoordinator.ValidPreflight(s,2150,65535),"无效风扇读数通过了验证");
+            s.CurrentGraphicsMode=GraphicsMode.Discrete; s.GpuAvailable=false;
+            Assert(!HardwareCoordinator.ValidPreflight(s,1800,2300),"独显直连时 GPU 失联必须阻止接管");
+            s.CurrentGraphicsMode=GraphicsMode.UmaOnly;
+            Assert(HardwareCoordinator.ValidPreflight(s,1800,2300),"仅核显时无需独显传感器");
+            Assert(HardwareCoordinator.FanSampleCurrent(5000) && !HardwareCoordinator.FanSampleCurrent(5001),"双扇采样超时失效");
+            s.CpuTempC=0; Assert(!HardwareCoordinator.ValidPreflight(s,0,0),"温度为零不应放行");
+            s.CpuTempC=54; s.IsAdministrator=false;
+            Assert(!HardwareCoordinator.ValidPreflight(s,1000,1000),"普通权限不应放行");
+            s.IsAdministrator=true; s.Timestamp=DateTime.Now.AddSeconds(-8);
+            Assert(!HardwareCoordinator.ValidPreflight(s,2100,2100),"陈旧读数不应放行");
+        }
+
+        private static void TestAxionImport()
+        {
+            Assert(ConfigStore.MayReadLegacy("8F06",false) && !ConfigStore.MayReadLegacy("8F06",true)
+                && !ConfigStore.MayReadLegacy("8F07",false) && !ConfigStore.MayReadLegacy(null,false),
+                "旧机型配置不能覆盖新配置或跨机型继承");
+            var old=new AppConfig {AdvancedModeEnabled=true,AcceptedWarningVersion=AppConfig.ConsentRevision,
+                HttpApiEnabled=true,StandardPresetId="office"};
+            old.Lighting.UseDojoAnimation=true;
+            old.Lighting.BrightnessPct=63;
+            old.Presets[1].ManualFanCpu100Rpm=37;
+            old.CurveOptimizer.ApplyOnStartup=true;
+            old.Automation.GameAutoWinLock=true;
+            string json=new JavaScriptSerializer().Serialize(old);
+            var imported=ConfigStore.DecodeProfile(json,true);
+            Assert(imported.Lighting.UseDojoAnimation && imported.Lighting.BrightnessPct==63 &&
+                imported.Presets[1].ManualFanCpu100Rpm==37,"迁移不应丢失灯效与已保存的转速");
+            Assert(!imported.HasAdvancedAccess() && imported.AcceptedWarningVersion==0 &&
+                !imported.WinLockEnabled && !imported.Automation.GameAutoWinLock && !imported.CurveOptimizer.ApplyOnStartup &&
+                !imported.HttpApiEnabled,"旧版权限和自动写入未重置");
+            var current=ConfigStore.DecodeProfile(json,false);
+            Assert(current.HasAdvancedAccess() && current.HttpApiEnabled && current.Automation.GameAutoWinLock,
+                "新版本授权不应在每次启动时重置");
+        }
+
+        private static void TestGuardLifecycle()
+        {
+            Assert(ThermalWatchdog.Deadline(true)<ThermalWatchdog.Deadline(false),"除尘守护应更快响应");
+            using(var test=ThermalWatchdog.Start(true))
+            {
+                for (int i=0;i<5;i++) { test.Pulse(); System.Threading.Thread.Sleep(90); }
+                Assert(test.Healthy,"有效心跳被误判");
+                test.Arm();
+                Assert(test.WaitForResult()==22 && test.Tripped,"失去心跳时未进入自动恢复分支");
+            }
+            using(var test=ThermalWatchdog.Start(true))
+            {
+                test.ArmCleaning();
+                Assert(test.WaitForResult()==23,"除尘超时应先中止除尘");
+            }
+            using(var test=ThermalWatchdog.Start(true))
+            {
+                test.ArmCleaning(); test.EndCleaning(); test.Released(); test.Rescue();
+                Assert(test.WaitForResult()==21,"固件自动模式不应重复发送命令");
+            }
+            using(var test=ThermalWatchdog.Start(true))
+            {
+                test.Pulse(); Assert(test.Healthy,"守护无法正常启动");
             }
         }
 
@@ -344,7 +722,7 @@ namespace Omen8F06Hub.Tests
             legacyV1.Automation.SkipRefreshSwitchWithExternalMonitor = false;
             legacyV1.FindPreset("eco").TargetRefreshRateHz = 60;
             ConfigStore.Sanitize(legacyV1);
-            Assert(legacyV1.SchemaVersion == 2 && !legacyV1.Automation.BatteryAuto60Hz && !legacyV1.Automation.AcAutoMaxHz
+            Assert(legacyV1.SchemaVersion == 3 && !legacyV1.Automation.BatteryAuto60Hz && !legacyV1.Automation.AcAutoMaxHz
                 && !legacyV1.Automation.GameAutoMaxHz && legacyV1.Automation.SkipRefreshSwitchWithExternalMonitor
                 && legacyV1.FindPreset("eco").TargetRefreshRateHz == 0, "旧版 v1 配置自动迁移防黑屏策略失败");
         }

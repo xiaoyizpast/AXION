@@ -1,4 +1,5 @@
 using System;
+using AXION.UI.Controls;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -6,18 +7,18 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Theme;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Windows
+namespace AXION.UI.Windows
 {
     /// <summary>
     /// 1:1 升级自 OmenXHub TrayPopupWindow 的 Windows 11 右下角懒人快捷浮窗：
     ///   - 单击托盘即可看 CPU/GPU/风扇/内存实时态；
     ///   - 一键点切全部性能预设，无需打开主窗口；
-    ///   - 一键游戏开黑 / 清理内存 / 切换刷新率 / 切换桌面浮窗 / 开关 80% 电池养护。
+    ///   - 游戏加速 / 清理内存 / 切换刷新率 / 切换桌面浮窗 / 开关 80% 电池养护。
     /// </summary>
     public class TrayPopupWindow : Window
     {
@@ -54,7 +55,7 @@ namespace Omen8F06Hub.UI.Windows
 
             Border card = new Border
             {
-                Background = UiFactory.FreezeBrush(0x26, 0x26, 0x26),
+                Background = UiFactory.BgCard,
                 BorderBrush = UiFactory.FreezeAlphaBrush(34, 255, 255, 255),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
@@ -64,14 +65,15 @@ namespace Omen8F06Hub.UI.Windows
 
             StackPanel root = new StackPanel();
 
-            // 头部：OMEN 8F06 HUB + 打开主界面
+            // 头部：AXION + 打开主界面
             DockPanel header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             Button openBtn = new Button
             {
+                Style=UiFactory.GetStyle("SecondaryButtonStyle"),
                 Content = "主界面",
                 Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 11.5,
-                Background = UiFactory.FreezeBrush(0x36, 0x36, 0x36),
+                FontSize = 12,
+                Background = UiFactory.BgCardElevated,
                 Foreground = UiFactory.TextPrimary,
                 BorderBrush = UiFactory.BorderSubtle,
                 BorderThickness = new Thickness(1),
@@ -84,7 +86,7 @@ namespace Omen8F06Hub.UI.Windows
             StackPanel titleSp = new StackPanel();
             titleSp.Children.Add(new TextBlock
             {
-                Text = "OMEN 8F06 HUB",
+                Text = "AXION",
                 FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = UiFactory.TextMuted
@@ -115,7 +117,7 @@ namespace Omen8F06Hub.UI.Windows
             root.Children.Add(new TextBlock
             {
                 Text = "一键切换性能预设",
-                FontSize = 11,
+                FontSize = 12,
                 Foreground = UiFactory.TextMuted,
                 Margin = new Thickness(0, 0, 0, 6)
             });
@@ -127,7 +129,7 @@ namespace Omen8F06Hub.UI.Windows
             root.Children.Add(new TextBlock
             {
                 Text = "风扇实时微调（热键 Ctrl+Alt+↑/↓/F）",
-                FontSize = 11,
+                FontSize = 12,
                 Foreground = UiFactory.TextMuted,
                 Margin = new Thickness(0, 2, 0, 5)
             });
@@ -142,13 +144,23 @@ namespace Omen8F06Hub.UI.Windows
             Button fMax = MakeQuickBtn("强冷切换", delegate { _coord.ToggleMaxCoolFan(); RefreshNow(); });
             Grid.SetColumn(fDown, 0); Grid.SetColumn(fUp, 1); Grid.SetColumn(fAuto, 2); Grid.SetColumn(fMax, 3);
             fanGrid.Children.Add(fDown); fanGrid.Children.Add(fUp); fanGrid.Children.Add(fAuto); fanGrid.Children.Add(fMax);
+            if (!_coord.Advanced)
+            {
+                fanGrid.Children.Clear();
+                var auto=MakeQuickBtn("自动风扇",delegate { _coord.QueueQuickAction("fan_auto"); });
+                Grid.SetColumnSpan(auto,2);
+                Grid.SetColumn(fMax,2); Grid.SetColumnSpan(fMax,2);
+                fanGrid.Children.Add(auto); fanGrid.Children.Add(fMax);
+            }
             root.Children.Add(fanGrid);
+            if (_coord.Advanced)
+            {
 
-            // 一键懒人快捷操作区
+            // 一键快捷操作区
             root.Children.Add(new TextBlock
             {
-                Text = "懒人快捷操作",
-                FontSize = 11,
+                Text = "快捷操作",
+                FontSize = 12,
                 Foreground = UiFactory.TextMuted,
                 Margin = new Thickness(0, 2, 0, 6)
             });
@@ -159,8 +171,8 @@ namespace Omen8F06Hub.UI.Windows
             quickGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             quickGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            Button bGame = MakeQuickBtn("一键开黑", delegate { _coord.ExecuteQuickAction("game_ready"); RefreshNow(); });
-            Button bQuiet = MakeQuickBtn("一键静音", delegate { _coord.ExecuteQuickAction("silent_library"); RefreshNow(); });
+            Button bGame = MakeQuickBtn("一键开黑", delegate { _coord.QueueQuickAction("game_ready"); RefreshNow(); });
+            Button bQuiet = MakeQuickBtn("一键静音", delegate { _coord.QueueQuickAction("silent_library"); RefreshNow(); });
             Button bMem = MakeQuickBtn("清理内存", delegate { _coord.TrimMemoryNow(); RefreshNow(); });
             _hzBtn = MakeQuickBtn("切换刷新率", OnToggleRefreshRate);
             _overlayBtn = MakeQuickBtn("监控浮窗: 关", delegate
@@ -182,6 +194,7 @@ namespace Omen8F06Hub.UI.Windows
             PlaceQuick(quickGrid, _overlayBtn, 2, 0);
             PlaceQuick(quickGrid, _bhmBtn, 2, 1);
             root.Children.Add(quickGrid);
+            }
 
             card.Child = root;
             Content = card;
@@ -199,13 +212,14 @@ namespace Omen8F06Hub.UI.Windows
                 PresetProfile p = _coord.Config.Presets[i];
                 string pid = p.Id;
                 Button b = new Button
-                {
+            {
+                Style=UiFactory.GetStyle("SecondaryButtonStyle"),
                     Content = p.Name,
                     Tag = pid,
                     Padding = new Thickness(9, 4, 9, 4),
                     Margin = new Thickness(0, 0, 5, 5),
-                    FontSize = 11.5,
-                    Background = UiFactory.FreezeBrush(0x34, 0x34, 0x34),
+                    FontSize = 12,
+                    Background = UiFactory.BgCardElevated,
                     Foreground = UiFactory.TextPrimary,
                     BorderBrush = UiFactory.BorderSubtle,
                     BorderThickness = new Thickness(1),
@@ -213,7 +227,7 @@ namespace Omen8F06Hub.UI.Windows
                 };
                 b.Click += delegate
                 {
-                    _coord.ApplyPreset(pid);
+                    _coord.QueuePreset(pid);
                     RefreshNow();
                 };
                 _presetChips.Children.Add(b);
@@ -228,7 +242,7 @@ namespace Omen8F06Hub.UI.Windows
             for (int i = 0; i < _presetBtns.Count; i++)
             {
                 bool isAct = string.Equals((string)_presetBtns[i].Tag, active, StringComparison.OrdinalIgnoreCase);
-                _presetBtns[i].Background = isAct ? UiFactory.AccentBlue : UiFactory.FreezeBrush(0x34, 0x34, 0x34);
+                _presetBtns[i].Background = isAct ? Graphite.Red : UiFactory.BgCardElevated;
                 _presetBtns[i].Foreground = isAct ? UiFactory.FreezeBrush(0x0E, 0x0E, 0x0E) : UiFactory.TextPrimary;
                 _presetBtns[i].FontWeight = isAct ? FontWeights.SemiBold : FontWeights.Normal;
             }
@@ -236,6 +250,7 @@ namespace Omen8F06Hub.UI.Windows
 
         private void OnToggleRefreshRate()
         {
+            if (_coord.IsSimulationMode) return;
             List<int> rates = SystemTelemetryClient.GetSupportedRefreshRatesHz();
             if (rates.Count < 2) return;
             int cur = SystemTelemetryClient.GetCurrentRefreshRateHz();
@@ -260,6 +275,10 @@ namespace Omen8F06Hub.UI.Windows
             double estH = ActualHeight > 50 ? ActualHeight : 360;
             Top = wa.Bottom - estH - 10;
             Show();
+            UpdateLayout();
+            Left = Math.Max(wa.Left+8,wa.Right-ActualWidth-10);
+            Top = Math.Max(wa.Top+8,wa.Bottom-ActualHeight-10);
+            Motion.Reveal((UIElement)Content);
             Activate();
         }
 
@@ -273,6 +292,8 @@ namespace Omen8F06Hub.UI.Windows
             _fanVal.Text = string.Format("{0} / {1} RPM", s.FanCpuRpm, s.FanGpuRpm);
             _memVal.Text = string.Format("内存 {0}%  ·  电量 {1}%", s.RamUsagePct, s.BatteryPercent);
 
+            if (!_coord.Advanced) { HighlightActivePreset(); return; }
+            _hzBtn.IsEnabled = !s.IsSimulationMode;
             _hzBtn.Content = string.Format("刷新率: {0} Hz", s.CurrentRefreshRateHz);
             _overlayBtn.Content = _coord.Config.Overlay.Enabled ? "监控浮窗: 开" : "监控浮窗: 关";
             _bhmBtn.Content = s.EbhmBatteryHealthBit ? "80% 养护: 开" : "80% 养护: 关";
@@ -312,11 +333,12 @@ namespace Omen8F06Hub.UI.Windows
         {
             Button b = new Button
             {
+                Style=UiFactory.GetStyle("SecondaryButtonStyle"),
                 Content = text,
                 Padding = new Thickness(8, 6, 8, 6),
                 Margin = new Thickness(2.5),
-                FontSize = 11.5,
-                Background = UiFactory.FreezeBrush(0x34, 0x34, 0x34),
+                FontSize = 12,
+                Background = UiFactory.BgCardElevated,
                 Foreground = UiFactory.TextPrimary,
                 BorderBrush = UiFactory.BorderSubtle,
                 BorderThickness = new Thickness(1),

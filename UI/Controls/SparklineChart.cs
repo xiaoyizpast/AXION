@@ -3,9 +3,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using Omen8F06Hub.UI.Theme;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Controls
+namespace AXION.UI.Controls
 {
     /// <summary>
     /// 实时 60 秒双曲线波形图（含渐变填充区域与最新采样脉冲点）。

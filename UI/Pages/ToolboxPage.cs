@@ -3,12 +3,12 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Theme;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
     /// <summary>
     /// 实用工具箱（融合 OmenXHub 的 CoreKeep 双 CCD 绑核引擎 + OtherPage 系统快捷开关与本地 HTTP API）。
@@ -39,14 +39,13 @@ namespace Omen8F06Hub.UI.Pages
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
-            root.Children.Add(UiFactory.CreatePageHeader("工具箱与 Core Keep"));
+            StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // ─── Section 1: 9955HX 双 CCD Core Keep 引擎 ───────────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE950", "9955HX 双 CCD 核心保持 (Core Keep)"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE950", "处理器核心分配 · Core Keep"));
 
             StackPanel ckCard = new StackPanel();
-            _coreKeepToggle = UiFactory.CreateToggle("启用自动绑核守护", _coord.Config.CoreKeep.Enabled);
+            _coreKeepToggle = UiFactory.CreateToggle("自动分配核心", _coord.Config.CoreKeep.Enabled);
             _coreKeepToggle.Click += delegate
             {
                 _coord.Config.CoreKeep.Enabled = (_coreKeepToggle.IsChecked == true);
@@ -54,7 +53,7 @@ namespace Omen8F06Hub.UI.Pages
                 if (!_coord.Config.CoreKeep.Enabled) _coord.ProcessOptimizer.ReleaseAllCoreKeep();
                 if (_toast != null) _toast(_coord.Config.CoreKeep.Enabled ? "双 CCD Core Keep 守护已开启" : "已关闭 Core Keep 并释放核心亲和性", AlertSeverity.Info);
             };
-            ckCard.Children.Add(UiFactory.CreateCardHeader("\uE950", "游戏单 CCD 防跨核延迟 / 后台软件隔离至 CCD1", _coreKeepToggle));
+            ckCard.Children.Add(UiFactory.CreateCardHeader("\uE950", "游戏与后台任务分配", _coreKeepToggle));
 
             // 双 CCD 16 核可视化块
             WrapPanel ccdVisual = new WrapPanel { Margin = new Thickness(0, 4, 0, 10) };
@@ -83,7 +82,7 @@ namespace Omen8F06Hub.UI.Pages
             }
             ckCard.Children.Add(ccdVisual);
 
-            _coreKeepStatusText = new TextBlock { Text = "CCD0 (Core 0-7, 32MB L3) 适合竞技网游低延迟 · CCD1 (Core 8-15, 32MB L3) 适合后台下载/直播分流", FontSize = 11.5, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 10) };
+            _coreKeepStatusText = new TextBlock { Text = "CCD0 (Core 0-7, 32MB L3) 适合竞技网游低延迟 · CCD1 (Core 8-15, 32MB L3) 适合后台下载/直播分流", FontSize = 12, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 10) };
             ckCard.Children.Add(_coreKeepStatusText);
 
             // 添加绑核规则条
@@ -127,15 +126,15 @@ namespace Omen8F06Hub.UI.Pages
                 if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Danger);
             };
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE83F", "智能充电 (80% 电池养护)",
-                "免密实时调用 HP Battery Health Manager 翻转 EC 0x51.1，延长插电使用电池寿命", _smartChargeToggle));
+                "长时间插电时将充电上限设在约 80%", _smartChargeToggle));
 
             Grid keyRow = MakeTwoCol();
             _numLockToggle = UiFactory.CreateToggle("", SystemTelemetryClient.IsKeyToggled(SystemTelemetryClient.VK_NUMLOCK));
-            _numLockToggle.Click += delegate { SystemTelemetryClient.ToggleVirtualKey(SystemTelemetryClient.VK_NUMLOCK); };
+            _numLockToggle.Click += delegate { if (!_coord.IsSimulationMode) SystemTelemetryClient.ToggleVirtualKey(SystemTelemetryClient.VK_NUMLOCK); };
             Border cNum = UiFactory.CreateSettingRowCard("\uE75F", "数字小键盘锁定 (NumLock)", "切换数字小键盘输入状态", _numLockToggle, new Thickness(0, 0, 6, 10));
 
             _capsLockToggle = UiFactory.CreateToggle("", SystemTelemetryClient.IsKeyToggled(SystemTelemetryClient.VK_CAPITAL));
-            _capsLockToggle.Click += delegate { SystemTelemetryClient.ToggleVirtualKey(SystemTelemetryClient.VK_CAPITAL); };
+            _capsLockToggle.Click += delegate { if (!_coord.IsSimulationMode) SystemTelemetryClient.ToggleVirtualKey(SystemTelemetryClient.VK_CAPITAL); };
             Border cCaps = UiFactory.CreateSettingRowCard("\uE765", "大写键锁定 (CapsLock)", "切换键盘大写锁定状态", _capsLockToggle, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cNum, 0); Grid.SetColumn(cCaps, 1);
             keyRow.Children.Add(cNum); keyRow.Children.Add(cCaps);
@@ -144,7 +143,7 @@ namespace Omen8F06Hub.UI.Pages
             _touchpadToggle = UiFactory.CreateToggle("", SystemTelemetryClient.GetTouchpadEnabled());
             _touchpadToggle.Click += delegate
             {
-                HardwareOpResult r = SystemTelemetryClient.SetTouchpadEnabled(_touchpadToggle.IsChecked == true);
+                HardwareOpResult r = _coord.IsSimulationMode ? HardwareOpResult.Ok("[模拟] 未修改触摸板",true) : SystemTelemetryClient.SetTouchpadEnabled(_touchpadToggle.IsChecked == true);
                 if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Warning);
             };
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE7C1", "精确式触摸板开关",
@@ -152,7 +151,7 @@ namespace Omen8F06Hub.UI.Pages
 
             // HTTP API
             StackPanel apiRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _httpApiStatusText = new TextBlock { Text = "已停止", FontSize = 11.5, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            _httpApiStatusText = new TextBlock { Text = "已停止", FontSize = 12, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
             Button copyUrlBtn = UiFactory.CreateSecondaryButton("复制接口", delegate
             {
                 try
@@ -176,6 +175,11 @@ namespace Omen8F06Hub.UI.Pages
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE774", string.Format("本地只读 HTTP API (127.0.0.1:{0})", _coord.Config.HttpApiPort),
                 "向本机副屏监控、Rainmeter 或脚本提供实时 JSON 遥测 (/api/status 与 /api/presets)，绝不暴露公网", apiRight));
 
+            if (_coord.IsSimulationMode)
+            {
+                _numLockToggle.IsEnabled = _capsLockToggle.IsEnabled = _touchpadToggle.IsEnabled = _httpApiToggle.IsEnabled = false;
+                _httpApiToggle.IsChecked = false;
+            }
             Content = root;
         }
 
@@ -245,7 +249,7 @@ namespace Omen8F06Hub.UI.Pages
 
                 StackPanel left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 left.Children.Add(new TextBlock { Text = r.ProcessName + ".exe", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = UiFactory.TextPrimary });
-                left.Children.Add(new TextBlock { Text = ProcessOptimizerService.GetModeLabel(r.TargetMode), FontSize = 11, Foreground = UiFactory.TextMuted });
+                left.Children.Add(new TextBlock { Text = ProcessOptimizerService.GetModeLabel(r.TargetMode), FontSize = 12, Foreground = UiFactory.TextMuted });
                 row.Children.Add(left);
 
                 _rulesList.Children.Add(new Border

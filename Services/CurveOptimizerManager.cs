@@ -1,8 +1,8 @@
 using System;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
+using AXION.Hardware;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 9955HX Fire Range 易失性 SMU Curve Optimizer 状态机与崩溃防翻车看门狗：
@@ -20,17 +20,20 @@ namespace Omen8F06Hub.Services
         public int ActiveAllCoreOffset { get; private set; }
         public bool IsActive { get; private set; }
 
-        public CurveOptimizerManager(PawnIoHal pawnIo)
+        private readonly bool _isolated;
+
+        public CurveOptimizerManager(PawnIoHal pawnIo, bool isolated = false)
         {
             _pawnIo = pawnIo;
-            _watchdog = ConfigStore.LoadCoWatchdog();
+            _isolated = isolated;
+            _watchdog = isolated ? new CoWatchdogState() : ConfigStore.LoadCoWatchdog();
             if (_watchdog.PendingActive)
             {
                 CrashGuardTripped = true;
                 _watchdog.ConsecutiveCrashCount++;
                 _watchdog.PendingActive = false;
                 _watchdog.LastNote = "检测到上次降压会话异常中断，已触发防翻车保护自动跳过启动降压";
-                ConfigStore.SaveCoWatchdog(_watchdog);
+                if (!_isolated) ConfigStore.SaveCoWatchdog(_watchdog);
                 AppLogger.Warn("SMU_CO", _watchdog.LastNote, "consecutiveCrash=" + _watchdog.ConsecutiveCrashCount);
             }
         }
@@ -41,7 +44,7 @@ namespace Omen8F06Hub.Services
             _watchdog.ConsecutiveCrashCount = 0;
             _watchdog.PendingActive = false;
             _watchdog.LastNote = "用户已手动清除崩溃护栏状态";
-            ConfigStore.SaveCoWatchdog(_watchdog);
+            if (!_isolated) ConfigStore.SaveCoWatchdog(_watchdog);
         }
 
         public HardwareOpResult ApplyStartupIfAllowed(CurveOptimizerConfig cfg, bool simulated)
@@ -110,7 +113,7 @@ namespace Omen8F06Hub.Services
                     AppLogger.Audit("SMU_CO", string.Format("双 CCD 16 核分核 CO 全部写入成功 (均偏移 {0})", ActiveAllCoreOffset));
                     return HardwareOpResult.Ok(string.Format("双 CCD 16 核分核 CO 已生效（平均 {0}）", ActiveAllCoreOffset));
                 }
-                MarkWatchdogPending(false, "分核 CO 部分失败");
+                MarkWatchdogPending(okCount > 0, "分核 CO 部分失败");
                 return HardwareOpResult.Fail(string.Format("分核 CO 仅 {0}/16 核成功", okCount), lastErr);
             }
         }
@@ -143,7 +146,7 @@ namespace Omen8F06Hub.Services
             _watchdog.PendingActive = pending;
             _watchdog.LastAppliedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
             _watchdog.LastNote = note;
-            ConfigStore.SaveCoWatchdog(_watchdog);
+            if (!_isolated) ConfigStore.SaveCoWatchdog(_watchdog);
         }
 
         private static int ComputeAverageOffset(int[] arr)

@@ -1,4 +1,5 @@
 using System;
+using AXION.UI.Controls;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -6,9 +7,9 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using Omen8F06Hub.UI.Theme;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Windows
+namespace AXION.UI.Windows
 {
     /// <summary>
     /// Windows 11 风格屏幕中央底部 OSD 提示条（切换预设、自动游戏加速、插拔电联动时淡入淡出，永不抢焦点）。
@@ -41,7 +42,7 @@ namespace Omen8F06Hub.UI.Windows
 
             Border pill = new Border
             {
-                Background = UiFactory.FreezeAlphaBrush(232, 30, 30, 30),
+                Background = UiFactory.FreezeAlphaBrush(247, 22, 24, 28),
                 BorderBrush = UiFactory.FreezeAlphaBrush(45, 96, 205, 255),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
@@ -54,7 +55,7 @@ namespace Omen8F06Hub.UI.Windows
                 Width = 4,
                 Height = 28,
                 CornerRadius = new CornerRadius(2),
-                Background = UiFactory.AccentBlue,
+                Background = Graphite.Red,
                 Margin = new Thickness(0, 0, 12, 0)
             };
             row.Children.Add(dot);
@@ -99,6 +100,7 @@ namespace Omen8F06Hub.UI.Windows
             Top = wa.Bottom - h - 56;
 
             BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(160))));
+            Motion.Reveal((UIElement)Content);
             _hideTimer.Start();
         }
 

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="Omen8F06Hub.app"/>
+  <assemblyIdentity version="1.1.0.0" name="AXION.app"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- 默认 asInvoker：标准权限自动进入安全模拟模式；管理员权限（或通过 Run-Omen8F06Hub-Admin.bat / 界面一键提权）自动解锁实机控制 -->
+        <!-- 通过主板校验后可请求管理员授权。模拟模式不需要提权。 -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>

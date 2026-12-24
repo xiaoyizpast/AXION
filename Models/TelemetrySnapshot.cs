@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Omen8F06Hub.Models
+namespace AXION.Models
 {
     public class DiskDriveInfo
     {
@@ -23,6 +23,7 @@ namespace Omen8F06Hub.Models
         public double CpuPackageWatts { get; set; }     // RAPL MSR 0xC001029B
         public int CpuEstFreqMhz { get; set; }          // APERF/MPERF 估算
         public double CpuUsagePct { get; set; }
+        public int IrReductionW { get; set; }
         public int ActivePl1W { get; set; }             // EC 0x37 OSPL / GM2A[4]
         public int ActivePl2W { get; set; }             // EC 0x38 OSPT / GM2A[3]
         public int ActiveAtppW { get; set; }            // GM2A[7]

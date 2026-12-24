@@ -3,10 +3,10 @@ using System.Net;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
+using AXION.Hardware;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 轻量本地只读 HTTP API 服务（默认关闭，仅监听 127.0.0.1，便于对接副屏/Rainmeter/外部工具）。
@@ -39,7 +39,7 @@ namespace Omen8F06Hub.Services
                 _listener.Prefixes.Add(string.Format("http://127.0.0.1:{0}/", _port));
                 _listener.Start();
                 _running = true;
-                _thread = new Thread(ListenLoop) { IsBackground = true, Name = "Omen8F06_LocalApi" };
+                _thread = new Thread(ListenLoop) { IsBackground = true, Name = "AXION_LocalApi" };
                 _thread.Start();
                 AppLogger.Audit("HTTP_API", string.Format("本地只读状态 API 已启动: http://127.0.0.1:{0}/api/status", _port));
                 return HardwareOpResult.Ok(string.Format("本地 HTTP API 已监听 127.0.0.1:{0}", _port));
@@ -92,7 +92,8 @@ namespace Omen8F06Hub.Services
                     TelemetrySnapshot s = _getSnapshot();
                     body = js.Serialize(new
                     {
-                        app = "OMEN 8F06 Hub",
+                        app = "AXION",
+                        profile = HardwareConstants.ExpectedBoardId,
                         simulation = s.IsSimulationMode,
                         admin = s.IsAdministrator,
                         cpuTempC = s.CpuTempC,

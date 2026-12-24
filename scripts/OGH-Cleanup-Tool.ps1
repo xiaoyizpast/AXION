@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    OMEN 8F06 Hub - 原版 OMEN Gaming Hub (OGH) 安全停用 / 彻底卸载 / 恢复交互式助手
+    AXION - 原版 OMEN Gaming Hub (OGH) 安全停用 / 彻底卸载 / 恢复交互式助手
 .DESCRIPTION
     提供三选一交互菜单（绝不静默执行任何删除操作）：
       [1] 温和停用 OGH 后台、HPOmenCap 服务与计划任务（推荐先试，100% 可逆）
@@ -21,7 +21,7 @@ if (-not $isAdmin) {
 function Show-Status {
     Write-Host ''
     Write-Host '======================================================================' -ForegroundColor Cyan
-    Write-Host '  OMEN 8F06 Hub - 原版 OMEN Gaming Hub (OGH) 冲突处理助手' -ForegroundColor Cyan
+    Write-Host '  AXION - 原版 OMEN Gaming Hub (OGH) 冲突处理助手' -ForegroundColor Cyan
     Write-Host '======================================================================' -ForegroundColor Cyan
 
     $pkg = Get-AppxPackage 'AD2F1837.OMENCommandCenter' -ErrorAction SilentlyContinue

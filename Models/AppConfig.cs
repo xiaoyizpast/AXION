@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
 
-namespace Omen8F06Hub.Models
+namespace AXION.Models
 {
     public class PresetProfile
     {
@@ -59,7 +59,7 @@ namespace Omen8F06Hub.Models
             BatteryAutoEcoQoS = true;
             GameAutoBoostEnabled = true;
             GamePresetId = "gpu_priority";
-            GameAutoWinLock = true;
+            GameAutoWinLock = false;
             GameAutoMaxHz = false;
             GameAutoOverlay = true;
             LowBatteryGuardEnabled = true;
@@ -121,7 +121,7 @@ namespace Omen8F06Hub.Models
             ThrottleOnAc = false;
             Whitelist = new List<string>
             {
-                "Omen8F06Hub", "explorer", "dwm", "audiodg", "WeChat", "QQ", "cloudmusic", "obs64", "Spotify"
+                "AXION", "explorer", "dwm", "audiodg", "WeChat", "QQ", "cloudmusic", "obs64", "Spotify"
             };
         }
     }
@@ -159,7 +159,7 @@ namespace Omen8F06Hub.Models
         public int DojoSpeed { get; set; }              // 0..3
         public int DojoDirection { get; set; }          // 0..1
         public int DojoTheme { get; set; }              // 0..4
-        public int ProtocolMode { get; set; }           // 0=自动双路(推荐8F06), 1=仅Dojo(LM0B), 2=仅Basic(LM03)
+        public int ProtocolMode { get; set; }           // 0=自动（动态优先 Dojo）, 1=仅Dojo(LM0B), 2=仅Basic(LM03)
         public bool ReverseZoneOrder { get; set; }      // 反转 4 区左右映射
         public bool TempSyncMode { get; set; }          // 键盘背光随温度实时变色
         public string[] ZoneHexColors { get; set; }     // 4 个区域 #RRGGBB
@@ -209,6 +209,57 @@ namespace Omen8F06Hub.Models
 
     public class AppConfig
     {
+        public const int ConsentRevision = 2;
+        public bool AdvancedModeEnabled { get; set; }
+        public int AcceptedWarningVersion { get; set; }
+        public string StandardPresetId { get; set; }
+
+        public bool HasAdvancedAccess()
+        {
+            return AdvancedModeEnabled && AcceptedWarningVersion == ConsentRevision;
+        }
+
+        // Standard sessions do not inherit edited presets, automation or previously armed
+        // overclock/undervolt settings. Keep the original profile intact for advanced use.
+        internal AppConfig StandardCopy()
+        {
+            var session = new AppConfig
+            {
+                ForceSimulationMode = ForceSimulationMode, CloseToTray = CloseToTray,
+                TrayLeftClickPopup = TrayLeftClickPopup, Lighting = Lighting,
+                WinLockEnabled = WinLockEnabled, OmenKeyActionInt = OmenKeyActionInt,
+                ActivePresetId = StandardPresetId ?? "office"
+            };
+            session.Automation.Enabled = false;
+            session.EcoQoS.Enabled = false;
+            session.CoreKeep.Enabled = false;
+            session.Presets.RemoveAll(p => p.Id == "gpu_priority");
+            string[] names = { "节能", "平衡", "狂暴", "大师" };
+            string[] summaries = { "平衡模式搭配 Windows 节能计划", "日常使用，兼顾性能与噪声",
+                "提高性能，适合游戏与创作", "高负载任务，风扇噪声可能增加" };
+            for (int i=0; i<4; i++)
+            {
+                var p = session.Presets[i];
+                p.Name = names[i]; p.Subtitle = summaries[i];
+                p.FanModeInt = (int)FanControlMode.AutoBios;
+                p.GpuCoreOffsetMhz = p.GpuMemOffsetMhz = 0;
+                p.CppcLimitEnabled = false;
+                p.WindowsPowerPlan = i == 0 ? "power_saver" : "balanced";
+            }
+            if (session.FindPreset(session.ActivePresetId) == null) session.ActivePresetId = "office";
+            return session;
+        }
+
+        internal void MergeStandard(AppConfig session)
+        {
+            StandardPresetId = session.ActivePresetId;
+            CloseToTray = session.CloseToTray;
+            TrayLeftClickPopup = session.TrayLeftClickPopup;
+            Lighting = session.Lighting;
+            WinLockEnabled = session.WinLockEnabled;
+            OmenKeyActionInt = session.OmenKeyActionInt;
+        }
+
         public int SchemaVersion { get; set; }
         public string ActivePresetId { get; set; }
         public bool ForceSimulationMode { get; set; }
@@ -224,6 +275,7 @@ namespace Omen8F06Hub.Models
         public double SmartFanHysteresisC { get; set; }
         public int SmartFanStepDownRpmPerSec { get; set; }
         public int OmenKeyActionInt { get; set; }
+        [System.Web.Script.Serialization.ScriptIgnore]
         public bool WinLockEnabled { get; set; }
         public string ThemeMode { get; set; }            // "Dark" / "Light"
         public bool TrayLeftClickPopup { get; set; }
@@ -242,7 +294,7 @@ namespace Omen8F06Hub.Models
 
         public AppConfig()
         {
-            SchemaVersion = 2;
+            SchemaVersion = 3;
             ActivePresetId = "office";
             ForceSimulationMode = false;
             CloseToTray = true;
@@ -331,7 +383,7 @@ namespace Omen8F06Hub.Models
                 {
                     Id = "balanced",
                     Name = "均衡游戏",
-                    Subtitle = "L7 狂暴 · 55/65W + 85W TPP · RTX +100/+100",
+                    Subtitle = "L7 狂暴 · 55/65W + 85W TPP · GPU 默认频率",
                     AccentHex = "#FBBF24",
                     ThermalModeByte = (byte)ThermalMode.Performance_L7,
                     CpuPl1W = 55,
@@ -431,9 +483,9 @@ namespace Omen8F06Hub.Models
 
     public static class ConfigStore
     {
-        public static readonly string DataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Omen8F06Hub");
+        private static readonly string LocalData=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        public static readonly string DataDir = Path.Combine(LocalData,"AXION","Profiles","HP-"+HardwareConstants.ExpectedBoardId);
+        private static readonly string LegacyDir=Path.Combine(LocalData,"Omen8F06Hub");
         public static readonly string ConfigPath = Path.Combine(DataDir, "config.json");
         public static readonly string CoWatchdogPath = Path.Combine(DataDir, "co_watchdog.json");
 
@@ -442,19 +494,44 @@ namespace Omen8F06Hub.Models
 
         private static readonly object _ioLock = new object();
 
-        public static AppConfig Load()
+        // Never use 8F06 settings as a fallback for a different hardware profile.
+        internal static bool MayReadLegacy(string board, bool currentExists)
+        {
+            return !currentExists && string.Equals(board,"8F06",StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ReadPath(string current)
+        {
+            return MayReadLegacy(HardwareConstants.ExpectedBoardId, File.Exists(current))
+                ? Path.Combine(LegacyDir,Path.GetFileName(current)) : current;
+        }
+
+        internal static AppConfig DecodeProfile(string json,bool legacy)
+        {
+            var cfg=new JavaScriptSerializer().Deserialize<AppConfig>(json) ?? new AppConfig();
+            Sanitize(cfg);
+            cfg.WinLockEnabled=false;
+            if (legacy)
+            {
+                cfg.AdvancedModeEnabled=false;
+                cfg.AcceptedWarningVersion=0;
+                cfg.Automation.GameAutoWinLock=false;
+                cfg.CurveOptimizer.ApplyOnStartup=false;
+                cfg.HttpApiEnabled=false;
+            }
+            return cfg;
+        }
+
+        public static AppConfig Load(bool simulation = false)
         {
             lock (_ioLock)
             {
                 try
                 {
-                    if (!File.Exists(ConfigPath)) return new AppConfig();
-                    string json = File.ReadAllText(ConfigPath, Encoding.UTF8);
-                    JavaScriptSerializer js = new JavaScriptSerializer();
-                    AppConfig cfg = js.Deserialize<AppConfig>(json);
-                    if (cfg == null) return new AppConfig();
-                    Sanitize(cfg);
-                    return cfg;
+                    string path = simulation ? Path.Combine(DataDir, "simulation.json") : ConfigPath;
+                    string source=ReadPath(path);
+                    if (!File.Exists(source)) return new AppConfig();
+                    return DecodeProfile(File.ReadAllText(source, Encoding.UTF8), source!=path);
                 }
                 catch
                 {
@@ -463,7 +540,7 @@ namespace Omen8F06Hub.Models
             }
         }
 
-        public static bool Save(AppConfig cfg, out string error)
+        public static bool Save(AppConfig cfg, out string error, bool simulation = false)
         {
             error = null;
             if (cfg == null) return false;
@@ -477,10 +554,11 @@ namespace Omen8F06Hub.Models
                     JavaScriptSerializer js = new JavaScriptSerializer();
                     string raw = js.Serialize(cfg);
                     string pretty = FormatJson(raw);
-                    string tmp = ConfigPath + ".tmp";
+                    string path = simulation ? Path.Combine(DataDir, "simulation.json") : ConfigPath;
+                    string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     File.WriteAllText(tmp, pretty, new UTF8Encoding(false));
-                    if (File.Exists(ConfigPath)) File.Delete(ConfigPath);
-                    File.Move(tmp, ConfigPath);
+                    if (File.Exists(path)) File.Replace(tmp, path, null);
+                    else File.Move(tmp, path);
                     return true;
                 }
                 catch (Exception ex)
@@ -497,8 +575,9 @@ namespace Omen8F06Hub.Models
             {
                 try
                 {
-                    if (!File.Exists(CoWatchdogPath)) return new CoWatchdogState();
-                    string json = File.ReadAllText(CoWatchdogPath, Encoding.UTF8);
+                    string source=ReadPath(CoWatchdogPath);
+                    if (!File.Exists(source)) return new CoWatchdogState();
+                    string json = File.ReadAllText(source, Encoding.UTF8);
                     JavaScriptSerializer js = new JavaScriptSerializer();
                     CoWatchdogState st = js.Deserialize<CoWatchdogState>(json);
                     return st ?? new CoWatchdogState();
@@ -529,6 +608,18 @@ namespace Omen8F06Hub.Models
         {
             if (cfg.Presets == null || cfg.Presets.Count == 0)
                 cfg.Presets = AppConfig.CreateBuiltInPresets();
+            cfg.Presets.RemoveAll(delegate(PresetProfile item) { return item == null; });
+            if (cfg.Presets.Count == 0) cfg.Presets = AppConfig.CreateBuiltInPresets();
+            HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var profile in cfg.Presets)
+            {
+                if (string.IsNullOrWhiteSpace(profile.Id) || !ids.Add(profile.Id))
+                {
+                    profile.Id = "custom_" + Guid.NewGuid().ToString("N");
+                    ids.Add(profile.Id);
+                }
+                if (string.IsNullOrWhiteSpace(profile.Name)) profile.Name = "自定义";
+            }
             // 兼容旧配置自动补充 GPU 优先预设
             if (cfg.FindPreset("gpu_priority") == null)
             {
@@ -566,6 +657,7 @@ namespace Omen8F06Hub.Models
             SanitizeCurvePoints(cfg.CustomGpuFanCurve);
 
             if (cfg.Lighting == null) cfg.Lighting = new LightingConfig();
+            if (cfg.Lighting.UseDojoAnimation) cfg.Lighting.TempSyncMode = false;
             cfg.Lighting.BrightnessPct = Clamp(cfg.Lighting.BrightnessPct, 0, 100);
             cfg.Lighting.DojoEffectId = Clamp(cfg.Lighting.DojoEffectId, 1, 9);
             cfg.Lighting.DojoSpeed = Clamp(cfg.Lighting.DojoSpeed, 0, 3);
@@ -604,6 +696,13 @@ namespace Omen8F06Hub.Models
                     ecoPreset.TargetRefreshRateHz = 0;
             }
 
+            if (cfg.SchemaVersion < 3)
+            {
+                cfg.Automation.GameAutoWinLock=false;
+                cfg.WinLockEnabled=false;
+                cfg.SchemaVersion=3;
+            }
+            cfg.RestoreAutoFanOnExit=true;
             if (cfg.CoreKeep == null) cfg.CoreKeep = new CoreKeepConfig();
             if (cfg.CoreKeep.Rules == null) cfg.CoreKeep.Rules = new List<CoreKeepRule>();
 

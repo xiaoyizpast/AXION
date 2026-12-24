@@ -4,7 +4,7 @@ using System.Management;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 8F06 外设与系统事件监听器：
@@ -45,6 +45,7 @@ namespace Omen8F06Hub.Services
         public event Action OmenKeyPressed;
         public event Action PowerLineChanged;
         public event Action SystemResumed;
+        public event Action SystemSuspending;
 
         public bool IsWinLocked { get { return _winLocked; } }
         public bool IsOmenKeyListening { get { return _omenKeyWatcher != null; } }
@@ -100,6 +101,11 @@ namespace Omen8F06Hub.Services
             {
                 Action h = PowerLineChanged;
                 if (h != null) { try { h(); } catch { } }
+            }
+            else if (e.Mode == PowerModes.Suspend)
+            {
+                var handler=SystemSuspending;
+                if (handler!=null) handler();
             }
             else if (e.Mode == PowerModes.Resume)
             {

@@ -1,9 +1,9 @@
 using System;
 using System.Management;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
+using AXION.Models;
+using AXION.Services;
 
-namespace Omen8F06Hub.Hardware
+namespace AXION.Hardware
 {
     public class HpBiosSettingsSnapshot
     {

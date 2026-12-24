@@ -1,5 +1,5 @@
-param(
-    [string]$Version = '1.0.0'
+﻿param(
+    [ValidateSet('1.1.0-rc.2')][string]$Version = '1.1.0-rc.2'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,18 +11,15 @@ if (-not (Test-Path $csc)) {
     throw "未找到 .NET Framework 4.8 C# 编译器: $csc"
 }
 
-$mainExe = Join-Path $root 'Omen8F06Hub.exe'
-$icoPath = Join-Path $root 'Assets\omen8f06.ico'
-if (-not (Test-Path $mainExe) -or -not (Test-Path $icoPath)) {
-    Write-Host '正在先编译主程序 Omen8F06Hub.exe...' -ForegroundColor Cyan
-    powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'build.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "主程序编译失败" }
-}
+$mainExe = Join-Path $root 'AXION.exe'
+$icoPath = Join-Path $root 'Assets\AXION.ico'
+& (Join-Path $root 'build.ps1')
+if ($LASTEXITCODE -ne 0) { throw '主程序编译失败' }
 
 $distDir = Join-Path $root 'dist'
 if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir | Out-Null }
 
-$setupExe = Join-Path $distDir "Omen8F06Hub-Setup-v$Version-x64.exe"
+$setupExe = Join-Path $distDir "AXION-Setup-v$Version-x64.exe"
 $setupSrc = Join-Path $root 'Installer\SetupProgram.cs'
 $setupManifest = Join-Path $root 'Installer\installer.manifest'
 
@@ -34,19 +31,20 @@ $argsList = @(
     '/warn:4',
     "/win32icon:$icoPath",
     "/win32manifest:$setupManifest",
-    "/resource:$mainExe,Omen8F06Hub.Payload.Omen8F06Hub.exe",
-    "/resource:$icoPath,Omen8F06Hub.Payload.omen8f06.ico",
-    "/resource:$(Join-Path $root 'README.md'),Omen8F06Hub.Payload.README.md",
-    "/resource:$(Join-Path $root 'DISCLAIMER.md'),Omen8F06Hub.Payload.DISCLAIMER.md",
-    "/resource:$(Join-Path $root 'LICENSE'),Omen8F06Hub.Payload.LICENSE",
-    "/resource:$(Join-Path $root 'docs\OGH_REMOVAL_GUIDE.md'),Omen8F06Hub.Payload.OGH_REMOVAL_GUIDE.md",
-    "/resource:$(Join-Path $root 'scripts\OGH-Cleanup-Tool.ps1'),Omen8F06Hub.Payload.OGH-Cleanup-Tool.ps1",
+    "/resource:$mainExe,AXION.Payload.AXION.exe",
+    "/resource:$icoPath,AXION.Payload.AXION.ico",
+    "/resource:$(Join-Path $root 'README.md'),AXION.Payload.README.md",
+    "/resource:$(Join-Path $root 'DISCLAIMER.md'),AXION.Payload.DISCLAIMER.md",
+    "/resource:$(Join-Path $root 'LICENSE'),AXION.Payload.LICENSE",
+    "/resource:$(Join-Path $root 'docs\GUIDE.md'),AXION.Payload.GUIDE.md",
+    "/resource:$(Join-Path $root 'docs\overview.png'),AXION.Payload.overview.png",
     "/reference:$wpfDir\PresentationCore.dll",
     "/reference:$wpfDir\PresentationFramework.dll",
     "/reference:$wpfDir\WindowsBase.dll",
     '/reference:System.Xaml.dll',
     '/reference:System.Windows.Forms.dll',
     "/out:$setupExe",
+    (Join-Path $root 'VersionInfo.cs'),
     $setupSrc
 )
 
@@ -57,24 +55,24 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # 生成绿色便携 ZIP 包
-$portableZip = Join-Path $distDir "Omen8F06Hub-v$Version-Portable-x64.zip"
-$stageDir = Join-Path $distDir '_portable_stage'
-if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+$portableZip = Join-Path $distDir "AXION-v$Version-Portable-x64.zip"
+$stageDir = Join-Path $distDir ('_portable_stage_' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $stageDir 'docs') | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stageDir 'scripts') | Out-Null
 
 Copy-Item $mainExe $stageDir
-Copy-Item (Join-Path $root 'Run-Omen8F06Hub-Admin.bat') $stageDir
-Copy-Item (Join-Path $root 'Run-Omen8F06Hub-Sim.bat') $stageDir
+Copy-Item (Join-Path $root 'Run-AXION-Admin.bat') $stageDir
+Copy-Item (Join-Path $root 'Run-AXION-Sim.bat') $stageDir
 Copy-Item (Join-Path $root 'README.md') $stageDir
 Copy-Item (Join-Path $root 'DISCLAIMER.md') $stageDir
 Copy-Item (Join-Path $root 'LICENSE') $stageDir
-Copy-Item (Join-Path $root 'docs\OGH_REMOVAL_GUIDE.md') (Join-Path $stageDir 'docs')
-Copy-Item (Join-Path $root 'scripts\OGH-Cleanup-Tool.ps1') (Join-Path $stageDir 'scripts')
+Copy-Item (Join-Path $root 'docs\GUIDE.md') (Join-Path $stageDir 'docs')
+Copy-Item (Join-Path $root 'docs\overview.png') (Join-Path $stageDir 'docs')
 
 if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
 Compress-Archive -Path "$stageDir\*" -DestinationPath $portableZip -CompressionLevel Optimal
-Remove-Item -Recurse -Force $stageDir
+$resolved = (Resolve-Path -LiteralPath $stageDir).Path
+if ((Split-Path -Parent $resolved) -ne (Resolve-Path -LiteralPath $distDir).Path -or (Split-Path -Leaf $resolved) -notmatch '^_portable_stage_[0-9a-f]{32}$' -or ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '打包临时路径异常' }
+Remove-Item -LiteralPath $resolved -Recurse -Force
 
 # 输出 SHA256SUMS.txt
 $hashLines = @()

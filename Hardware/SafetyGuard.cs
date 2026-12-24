@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
+using AXION.Models;
+using AXION.Services;
 
-namespace Omen8F06Hub.Hardware
+namespace AXION.Hardware
 {
     public class HardwareOpResult
     {
@@ -249,6 +249,14 @@ namespace Omen8F06Hub.Hardware
             return false;
         }
 
+        public static bool HasFreshTemperatures(TelemetrySnapshot snap)
+        {
+            if (snap == null) return false;
+            double age = (DateTime.Now - snap.Timestamp).TotalSeconds;
+            return age >= -1 && age <= 5 && snap.CpuTempC > 0 && snap.IrTempC > 0
+                && (snap.GpuAvailable ? snap.GpuTempC > 0 : snap.CurrentGraphicsMode == GraphicsMode.UmaOnly);
+        }
+
         public static bool CheckCleanCreekPreconditions(TelemetrySnapshot snap, out List<string> failures)
         {
             failures = new List<string>();
@@ -257,6 +265,9 @@ namespace Omen8F06Hub.Hardware
                 failures.Add("未获取到实时遥测数据");
                 return false;
             }
+            if (!HasFreshTemperatures(snap))
+                failures.Add("等待最新有效的 CPU、GPU 与机身温度");
+            if (snap.ThermalOverrideActive) failures.Add("高温保护尚未解除");
             if (!snap.PowerOnline)
                 failures.Add("需连接交流电源适配器（当前为电池供电）");
             if (snap.CpuTempC >= HardwareConstants.CleanCreekMaxCpuTempC)

@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
+using AXION.Hardware;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 懒人全自动场景引擎：

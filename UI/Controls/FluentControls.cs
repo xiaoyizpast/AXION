@@ -5,11 +5,11 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Theme;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Controls
+namespace AXION.UI.Controls
 {
     /// <summary>
     /// 1:1 OmenXHub 总览同款极简细条进度指标行：左标签 | 中间 7px 绿→黄→红平滑进度条 | 右等宽读数。
@@ -389,7 +389,7 @@ namespace Omen8F06Hub.UI.Controls
                         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                         Border cap = new Border
                         {
-                            Background = UiFactory.FreezeAlphaBrush(218, 38, 38, 38),
+                            Background = UiFactory.FreezeAlphaBrush(197, 17, 18, 22),
                             BorderBrush = UiFactory.FreezeAlphaBrush(42, 255, 255, 255),
                             BorderThickness = new Thickness(1),
                             CornerRadius = new CornerRadius(4),
@@ -444,7 +444,16 @@ namespace Omen8F06Hub.UI.Controls
             byte a = (byte)Math.Round(alpha * 255.0);
             for (int i = 0; i < 4; i++)
             {
-                _zoneFrames[i].Background = new SolidColorBrush(Color.FromArgb(a, rgb[i, 0], rgb[i, 1], rgb[i, 2]));
+                Color next=Color.FromArgb(a,rgb[i,0],rgb[i,1],rgb[i,2]);
+                var brush=_zoneFrames[i].Background as SolidColorBrush;
+                if (!Motion.Enabled || !IsVisible || brush==null || brush.IsFrozen)
+                    _zoneFrames[i].Background=new SolidColorBrush(next);
+                else
+                {
+                    Color from=brush.Color;
+                    brush.Color=next;
+                    brush.BeginAnimation(SolidColorBrush.ColorProperty,new ColorAnimation(from,next,TimeSpan.FromMilliseconds(155)) { FillBehavior=FillBehavior.Stop });
+                }
             }
             UpdateSelectionBorder();
         }
@@ -454,7 +463,7 @@ namespace Omen8F06Hub.UI.Controls
             for (int i = 0; i < 4; i++)
             {
                 _zoneFrames[i].BorderBrush = (i == _selectedZone)
-                    ? UiFactory.AccentBlue
+                    ? Brushes.White
                     : UiFactory.FreezeAlphaBrush(22, 255, 255, 255);
             }
         }

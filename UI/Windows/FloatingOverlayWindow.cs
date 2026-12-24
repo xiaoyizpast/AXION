@@ -1,15 +1,16 @@
 using System;
+using AXION.UI.Controls;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Theme;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Windows
+namespace AXION.UI.Windows
 {
     /// <summary>
     /// 升级版游戏 HUD 实时温度与风扇监控浮窗：
@@ -92,7 +93,7 @@ namespace Omen8F06Hub.UI.Windows
             _verticalPanel = new StackPanel { MinWidth = 216 };
             _vHeader = new TextBlock
             {
-                Text = "OMEN 8F06 HUD",
+                Text = "AXION HUD",
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = UiFactory.AccentBlue,
@@ -112,8 +113,8 @@ namespace Omen8F06Hub.UI.Windows
                 Margin = new Thickness(0, 7, 0, 0),
                 Visibility = Visibility.Collapsed
             };
-            _fanControlBar.Children.Add(MakeHudBtn("-500", delegate { _coord.AdjustFanSpeedStep(-5); }));
-            _fanControlBar.Children.Add(MakeHudBtn("+500", delegate { _coord.AdjustFanSpeedStep(5); }));
+            if (_coord.Advanced) _fanControlBar.Children.Add(MakeHudBtn("-500", delegate { _coord.AdjustFanSpeedStep(-5); }));
+            if (_coord.Advanced) _fanControlBar.Children.Add(MakeHudBtn("+500", delegate { _coord.AdjustFanSpeedStep(5); }));
             _fanControlBar.Children.Add(MakeHudBtn("强冷/自动", delegate { _coord.ToggleMaxCoolFan(); }));
             _fanControlBar.Children.Add(MakeHudBtn("横/竖", delegate
             {
@@ -271,6 +272,7 @@ namespace Omen8F06Hub.UI.Windows
         {
             Button b = new Button
             {
+                Style=UiFactory.GetStyle("SecondaryButtonStyle"),
                 Content = text,
                 Padding = new Thickness(7, 3, 7, 3),
                 Margin = new Thickness(0, 0, 4, 0),

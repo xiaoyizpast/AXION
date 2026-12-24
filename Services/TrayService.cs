@@ -5,9 +5,9 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Windows.Threading;
-using Omen8F06Hub.Models;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 系统托盘驻留服务（UI 线程安全更新、左键即开/隐藏、右键预设菜单、嵌入真实图标、隐藏托盘引导气泡）。
@@ -44,7 +44,7 @@ namespace Omen8F06Hub.Services
             _trayIcon = LoadOrCreateIcon(out _ownedHIcon);
             _menu = new ContextMenuStrip();
 
-            ToolStripMenuItem openItem = new ToolStripMenuItem("打开 OMEN 8F06 控制台");
+            ToolStripMenuItem openItem = new ToolStripMenuItem("打开 AXION 控制台");
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
             openItem.Click += delegate { if (_showWindow != null) _showWindow(); };
             _menu.Items.Add(openItem);
@@ -55,17 +55,19 @@ namespace Omen8F06Hub.Services
                 PresetProfile p = _coord.Config.Presets[i];
                 string pid = p.Id;
                 ToolStripMenuItem pi = new ToolStripMenuItem("切换预设 · " + p.Name);
-                pi.Click += delegate { _coord.ApplyPreset(pid); };
+                pi.Click += delegate { _coord.QueuePreset(pid); };
                 _menu.Items.Add(pi);
             }
 
             _menu.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem quickGame = new ToolStripMenuItem("快捷 · 一键游戏开黑（GPU优先+高刷+锁Win+清内存）");
-            quickGame.Click += delegate { _coord.ExecuteQuickAction("game_ready"); };
+            if (_coord.Advanced)
+            {
+            ToolStripMenuItem quickGame = new ToolStripMenuItem("快捷 · 一键游戏开黑（GPU优先+高刷+清内存）");
+            quickGame.Click += delegate { _coord.QueueQuickAction("game_ready"); };
             _menu.Items.Add(quickGame);
 
             ToolStripMenuItem quickQuiet = new ToolStripMenuItem("快捷 · 一键图书馆静音（超静音+60Hz+关灯）");
-            quickQuiet.Click += delegate { _coord.ExecuteQuickAction("silent_library"); };
+            quickQuiet.Click += delegate { _coord.QueueQuickAction("silent_library"); };
             _menu.Items.Add(quickQuiet);
 
             ToolStripMenuItem trimMem = new ToolStripMenuItem("快捷 · 一键清理内存");
@@ -75,6 +77,10 @@ namespace Omen8F06Hub.Services
             ToolStripMenuItem toggleOverlay = new ToolStripMenuItem("开关 · 桌面性能监控浮窗");
             toggleOverlay.Click += delegate { _coord.SetOverlayEnabled(!_coord.Config.Overlay.Enabled); };
             _menu.Items.Add(toggleOverlay);
+            }
+            var boost = new ToolStripMenuItem("切换强冷");
+            boost.Click += delegate { _coord.QueueQuickAction("cool_purge"); };
+            _menu.Items.Add(boost);
 
             _menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem autoFanItem = new ToolStripMenuItem("立即恢复 BIOS 自动风扇");
@@ -97,7 +103,7 @@ namespace Omen8F06Hub.Services
             _icon = new NotifyIcon
             {
                 Icon = _trayIcon,
-                Text = "OMEN 8F06 Hub",
+                Text = "AXION",
                 ContextMenuStrip = _menu,
                 Visible = true
             };
@@ -129,7 +135,7 @@ namespace Omen8F06Hub.Services
                     {
                         _icon.ShowBalloonTip(
                             3500,
-                            "OMEN 8F06 Hub 正在托盘后台运行",
+                            "AXION 正在托盘后台运行",
                             "若未在右下角直接看到红菱形图标，请点击任务栏右下角「^」展开隐藏图标并拖出固定。",
                             ToolTipIcon.Info);
                     }
@@ -141,7 +147,7 @@ namespace Omen8F06Hub.Services
         private void OnTelemetryUpdated(TelemetrySnapshot s)
         {
             if (_disposed || _icon == null || s == null) return;
-            string tip = string.Format("OMEN 8F06{0}\nCPU {1}°C | GPU {2}°C\nFan {3}/{4} RPM",
+            string tip = string.Format("AXION{0}\nCPU {1}°C | GPU {2}°C\nFan {3}/{4} RPM",
                 s.IsSimulationMode ? " [模拟]" : "",
                 s.CpuTempC, s.GpuTempC, s.FanCpuRpm, s.FanGpuRpm);
             if (tip.Length > 63) tip = tip.Substring(0, 63);
@@ -169,42 +175,11 @@ namespace Omen8F06Hub.Services
             ownedHIcon = IntPtr.Zero;
             try
             {
-                string exe = Process.GetCurrentProcess().MainModule.FileName;
-                Icon assoc = Icon.ExtractAssociatedIcon(exe);
-                if (assoc != null) return assoc;
+                using (var stream=typeof(TrayService).Assembly.GetManifestResourceStream("AXION.Mark.ico"))
+                using (var icon=new Icon(stream,32,32))
+                    return (Icon)icon.Clone();
             }
-            catch { }
-            return CreateOmenDiamondIcon(out ownedHIcon);
-        }
-
-        public static Icon CreateOmenDiamondIcon(out IntPtr ownedHIcon)
-        {
-            using (Bitmap bmp = new Bitmap(32, 32))
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                Point[] outer = new Point[]
-                {
-                    new Point(16, 1), new Point(31, 16), new Point(16, 31), new Point(1, 16)
-                };
-                using (LinearGradientBrush br = new LinearGradientBrush(
-                    new Point(1, 1), new Point(31, 31),
-                    Color.FromArgb(255, 244, 63, 94), Color.FromArgb(255, 190, 18, 60)))
-                {
-                    g.FillPolygon(br, outer);
-                }
-                Point[] inner = new Point[]
-                {
-                    new Point(16, 9), new Point(23, 16), new Point(16, 23), new Point(9, 16)
-                };
-                using (SolidBrush dark = new SolidBrush(Color.FromArgb(255, 14, 17, 25)))
-                {
-                    g.FillPolygon(dark, inner);
-                }
-                ownedHIcon = bmp.GetHicon();
-                return Icon.FromHandle(ownedHIcon);
-            }
+            catch { return (Icon)SystemIcons.Application.Clone(); }
         }
 
         public void Dispose()

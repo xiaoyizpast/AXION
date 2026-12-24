@@ -4,10 +4,10 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.UI.Theme;
+using AXION.Models;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Controls
+namespace AXION.UI.Controls
 {
     /// <summary>
     /// Windows 11 Fluent 极简浮层状态提示 (Toast)。
@@ -34,10 +34,10 @@ namespace Omen8F06Hub.UI.Controls
             TranslateTransform tx = new TranslateTransform(20, 0);
             Border card = new Border
             {
-                Background = UiFactory.FreezeAlphaBrush(244, 44, 44, 44),
-                BorderBrush = UiFactory.FreezeAlphaBrush(36, 255, 255, 255),
+                Background = UiFactory.FreezeAlphaBrush(250, 30, 32, 36),
+                BorderBrush = Graphite.Line,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 9, 14, 9),
                 Margin = new Thickness(0, 6, 0, 0),
                 MaxWidth = 400,

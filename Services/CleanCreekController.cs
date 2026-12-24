@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
+using AXION.Hardware;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 8F06 CleanCreek 30 秒双扇逆转除尘控制器。
@@ -49,6 +49,7 @@ namespace Omen8F06Hub.Services
 
             lock (_lock)
             {
+                if (_active) return HardwareOpResult.Fail("除尘已在进行中");
                 _simulated = simulated;
                 if (simulated)
                 {
@@ -81,7 +82,14 @@ namespace Omen8F06Hub.Services
                     shouldStop = true;
                     reason = "30 秒逆转除尘已完成，风扇已恢复自动控制";
                 }
-                else if (snap != null && !snap.PowerOnline)
+                else if (!SafetyGuard.HasFreshTemperatures(snap) || snap.ThermalOverrideActive ||
+                         (snap.GpuAvailable && snap.GpuTempC >= HardwareConstants.CleanCreekMaxGpuTempC) ||
+                         snap.IrTempC >= HardwareConstants.CleanCreekMaxIrTempC)
+                {
+                    shouldStop = true;
+                    reason = "温度过高或读数失效，已停止除尘";
+                }
+                else if (!snap.PowerOnline)
                 {
                     shouldStop = true;
                     reason = "检测到交流电源断开，已安全中止除尘并恢复自动控扇";
@@ -95,7 +103,12 @@ namespace Omen8F06Hub.Services
 
             if (shouldStop)
             {
-                Stop();
+                HardwareOpResult result = Stop();
+                if (!result.Success)
+                {
+                    if (notifyCallback != null) notifyCallback(result.UserMessage, AlertSeverity.Danger);
+                    return;
+                }
                 if (notifyCallback != null)
                     notifyCallback(reason, reason.Contains("已完成") ? AlertSeverity.Success : AlertSeverity.Warning);
             }
@@ -106,13 +119,16 @@ namespace Omen8F06Hub.Services
             lock (_lock)
             {
                 if (!_active) return HardwareOpResult.Ok("当前未在除尘状态");
-                _active = false;
                 if (_simulated)
                 {
+                    _active = false;
                     AppLogger.Audit("CLEANCREEK", "[模拟模式] 停止双扇逆转除尘");
                     return HardwareOpResult.Ok("[模拟] 已停止除尘并恢复自动控扇", true);
                 }
-                return _wmi.StopCleanCreekReverse();
+                HardwareOpResult result = _wmi.StopCleanCreekReverse();
+                if (result.Success) _active = false;
+                else _endUtc = DateTime.UtcNow; // Next check retries the stop, never another start.
+                return result;
             }
         }
     }

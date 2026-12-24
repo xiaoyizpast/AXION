@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
+using AXION.Hardware;
+using AXION.Models;
 
-namespace Omen8F06Hub.Services
+namespace AXION.Services
 {
     /// <summary>
     /// 9955HX 双 CCD Core Keep 亲和性守护 + Windows 11 EcoQoS 后台节能限流引擎。
@@ -46,7 +46,7 @@ namespace Omen8F06Hub.Services
         {
             "System", "Idle", "Registry", "smss", "csrss", "wininit", "winlogon",
             "services", "lsass", "svchost", "dwm", "audiodg", "fontdrvhost",
-            "Memory Compression", "MsMpEng", "SecurityHealthService", "Omen8F06Hub",
+            "Memory Compression", "MsMpEng", "SecurityHealthService", "AXION", "Omen8F06Hub",
             "explorer", "sihost", "ctfmon", "taskhostw", "SearchHost", "StartMenuExperienceHost"
         };
 

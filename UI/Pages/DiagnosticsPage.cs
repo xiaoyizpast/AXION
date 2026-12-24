@@ -5,12 +5,12 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.Tests;
-using Omen8F06Hub.UI.Theme;
+using AXION.Models;
+using AXION.Services;
+using AXION.Tests;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
     /// <summary>
     /// Windows 11 设置风格的系统、安全护栏与硬件诊断页。
@@ -23,11 +23,11 @@ namespace Omen8F06Hub.UI.Pages
 
         private readonly CheckBox _simToggle;
         private readonly CheckBox _closeToTrayToggle;
-        private readonly CheckBox _restoreFanExitToggle;
         private readonly WrapPanel _healthPanel;
         private readonly TextBox _logBox;
+        private readonly TextBlock _guardState;
 
-        public DiagnosticsPage(HardwareCoordinator coord, Action<string, AlertSeverity> toast, Action requestElevateRestart)
+        public DiagnosticsPage(HardwareCoordinator coord, Action<string, AlertSeverity> toast, Action requestElevateRestart, Action changeAccess)
         {
             _coord = coord;
             _toast = toast;
@@ -35,9 +35,26 @@ namespace Omen8F06Hub.UI.Pages
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
-            root.Children.Add(UiFactory.CreatePageHeader("设置与硬件诊断"));
+            StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE713", "模式与诊断"));
+            var access=UiFactory.CreateToggle("",coord.Advanced);
+            access.Click+=delegate
+            {
+                access.IsChecked=coord.Advanced;
+                if (changeAccess!=null) changeAccess();
+            };
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uE72E","高级模式",
+                coord.Advanced ? "已开启。关闭后保留高级配置，重启进入普通模式。" :
+                "解锁手动调速、自定义风扇曲线、功耗和自动化。开启前需同意免责条款与风险警告。",access));
+            _guardState = new TextBlock { Foreground=UiFactory.TextSecondary, FontSize=13,
+                VerticalAlignment=VerticalAlignment.Center };
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uE9D9","温度与风扇守护",
+                "实机运行时每秒检查温度。最小化到托盘后继续监控，退出时交还 BIOS 自动控扇。", _guardState));
+            RefreshGuard();
+
+            if (coord.Advanced)
+            {
             // ─── Section 0: 浮窗、HUD 与游戏内全局热键 ───────────────────────
             root.Children.Add(UiFactory.CreateSectionHeader("\uE7F4", "游戏 HUD 温度监控浮窗与全局热键"));
             OverlayConfig oc = _coord.Config.Overlay;
@@ -87,7 +104,7 @@ namespace Omen8F06Hub.UI.Pages
 
             CheckBox hkToggle = UiFactory.CreateToggle("", oc.GlobalHotkeysEnabled);
             hkToggle.Click += delegate { oc.GlobalHotkeysEnabled = (hkToggle.IsChecked == true); _coord.SaveConfigQuiet(); _coord.NotifyOverlayChanged(); };
-            Border cHk = UiFactory.CreateSettingRowCard("\uE765", "游戏局内免切屏全局热键（托盘后台生效）",
+            Border cHk = UiFactory.CreateSettingRowCard("\uE765", "游戏内全局热键",
                 "Ctrl+Alt+O 浮窗 · ↑/↓ 风扇 ±500 RPM · F 强冷↔曲线 · P 切预设", hkToggle, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cPass, 0); Grid.SetColumn(cHk, 1);
             ovlGrid2.Children.Add(cPass); ovlGrid2.Children.Add(cHk);
@@ -103,46 +120,42 @@ namespace Omen8F06Hub.UI.Pages
 
             CheckBox popupToggle = UiFactory.CreateToggle("", _coord.Config.TrayLeftClickPopup);
             popupToggle.Click += delegate { _coord.Config.TrayLeftClickPopup = (popupToggle.IsChecked == true); _coord.SaveConfigQuiet(); };
-            Border cPopup = UiFactory.CreateSettingRowCard("\uE8A7", "托盘单击弹出懒人快捷卡", "左键托盘直接弹出迷你控制卡（含实时温度与一键风扇微调）", popupToggle, new Thickness(6, 0, 0, 10));
+            Border cPopup = UiFactory.CreateSettingRowCard("\uE8A7", "单击托盘显示快捷控制", "左键托盘直接弹出迷你控制卡（含实时温度与一键风扇微调）", popupToggle, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cOsd, 0); Grid.SetColumn(cPopup, 1);
             ovlGrid3.Children.Add(cOsd); ovlGrid3.Children.Add(cPopup);
             root.Children.Add(ovlGrid3);
-
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE713", "运行与安全护栏"));
-
-            if (!_coord.IsAdministrator)
-            {
-                root.Children.Add(UiFactory.CreateSettingRowCard("\uE72E", "管理员实机控制权限",
-                    "当前为标准权限（自动运行于安全模拟模式），提权后解锁全部 8F06 真实硬件读写",
-                    UiFactory.CreatePrimaryButton("以管理员身份重启", delegate { if (_requestElevateRestart != null) _requestElevateRestart(); })));
             }
 
-            _simToggle = UiFactory.CreateToggle("", _coord.Config.ForceSimulationMode);
-            _simToggle.Click += delegate { _coord.SetForceSimulationMode(_simToggle.IsChecked == true); };
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uE9D9", "安全模拟演练模式",
-                "开启后全部控制仅在内存物理模型中模拟，不向任何物理寄存器写入", _simToggle));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE713", "运行与保护"));
+
+            _simToggle = UiFactory.CreateToggle("", _coord.IsSimulationMode);
+            _simToggle.IsEnabled = _coord.BoardVerified && !_coord.Isolated;
+            _simToggle.Click += delegate
+            {
+                _simToggle.IsChecked = _coord.IsSimulationMode;
+                if (_requestElevateRestart != null) _requestElevateRestart();
+            };
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uE9D9", "模拟模式",
+                _coord.ModeDescription + "。切换时将重启程序，模拟与实机配置分开保存。",_simToggle));
 
             _closeToTrayToggle = UiFactory.CreateToggle("", _coord.Config.CloseToTray);
             _closeToTrayToggle.Click += delegate { _coord.Config.CloseToTray = (_closeToTrayToggle.IsChecked == true); _coord.SaveConfigQuiet(); };
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE8A7", "关闭窗口最小化到托盘",
-                "隐藏窗口并保持风扇曲线、OMEN 键与电源自动化在后台静默守护", _closeToTrayToggle));
+                "关闭窗口后继续在后台运行，可从托盘菜单完全退出", _closeToTrayToggle));
 
-            _restoreFanExitToggle = UiFactory.CreateToggle("", _coord.Config.RestoreAutoFanOnExit);
-            _restoreFanExitToggle.Click += delegate { _coord.Config.RestoreAutoFanOnExit = (_restoreFanExitToggle.IsChecked == true); _coord.SaveConfigQuiet(); };
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uE72E", "退出或崩溃时恢复 BIOS 自动风扇",
-                "强烈建议开启：防止异常退出后风扇停留在低速手动档位", _restoreFanExitToggle));
-
+            if (!coord.Advanced) { Content=root; return; }
             StackPanel toolBtns = new StackPanel { Orientation = Orientation.Horizontal };
             Button bTask = UiFactory.CreateSecondaryButton("开机免 UAC 计划任务", OnToggleAutoStart);
             bTask.Margin = new Thickness(0, 0, 8, 0);
-            Button bSelf = UiFactory.CreateSecondaryButton("运行 12 项内置自检", OnRunSelfTest);
+            bTask.IsEnabled = !_coord.IsSimulationMode;
+            Button bSelf = UiFactory.CreateSecondaryButton("运行内置自检", OnRunSelfTest);
             bSelf.Margin = new Thickness(0, 0, 8, 0);
             Button bOpen = UiFactory.CreateSecondaryButton("打开数据目录", delegate
             {
                 try
                 {
                     if (!Directory.Exists(ConfigStore.DataDir)) Directory.CreateDirectory(ConfigStore.DataDir);
-                    Process.Start(new ProcessStartInfo("explorer.exe", ConfigStore.DataDir) { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"), "\""+ConfigStore.DataDir+"\"") { UseShellExecute = true });
                 }
                 catch { }
             });
@@ -168,7 +181,7 @@ namespace Omen8F06Hub.UI.Pages
                     _coord.CpuCcdTopology[i].CcdIndex, _coord.CpuCcdTopology[i].L3SizeMb,
                     _coord.CpuCcdTopology[i].PhysicalCores.Count, _coord.CpuCcdTopology[i].MaskHex);
             }
-            hBox.Children.Add(new TextBlock { Text = topo.ToString(), FontSize = 11.5, Foreground = UiFactory.TextMuted });
+            hBox.Children.Add(new TextBlock { Text = topo.ToString(), FontSize = 12, Foreground = UiFactory.TextMuted });
             root.Children.Add(UiFactory.CreateCard(hBox));
 
             // 实时审计日志
@@ -188,7 +201,7 @@ namespace Omen8F06Hub.UI.Pages
                 BorderBrush = UiFactory.BorderSubtle,
                 BorderThickness = new Thickness(1),
                 FontFamily = new FontFamily("Consolas, Courier New"),
-                FontSize = 11.5,
+                FontSize = 12,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Padding = new Thickness(10)
@@ -198,6 +211,13 @@ namespace Omen8F06Hub.UI.Pages
 
             Content = root;
             RefreshLogs();
+        }
+
+        private void RefreshGuard()
+        {
+            _guardState.Text = _coord.GuardStatus;
+            _guardState.Foreground = _coord.IsSimulationMode ? UiFactory.TextMuted :
+                (_coord.GuardHealthy ? UiFactory.AccentEmerald : UiFactory.AccentAmber);
         }
 
         private void OnRunSelfTest(object sender, RoutedEventArgs e)
@@ -210,19 +230,19 @@ namespace Omen8F06Hub.UI.Pages
 
         private void OnToggleAutoStart(object sender, RoutedEventArgs e)
         {
-            if (!_coord.IsAdministrator)
+            if (!_coord.IsAdministrator || _coord.IsSimulationMode)
             {
-                if (_toast != null) _toast("管理开机最高权限计划任务需要管理员身份", AlertSeverity.Warning);
+                if (_toast != null) _toast("仅实机管理员模式可管理开机计划任务", AlertSeverity.Warning);
                 return;
             }
             string exe = Process.GetCurrentProcess().MainModule.FileName;
-            string taskName = "Omen8F06HubAutoStart";
+            string taskName = "AXIONAutoStart";
             try
             {
                 bool exists = RunSchtasks("/Query /TN " + taskName) == 0;
                 if (exists)
                 {
-                    if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "移除开机计划任务", "已检测到现有自启任务 Omen8F06HubAutoStart，是否移除？", "移除"))
+                    if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "移除开机计划任务", "已检测到现有自启任务 AXIONAutoStart，是否移除？", "移除"))
                     {
                         int rc = RunSchtasks("/Delete /TN " + taskName + " /F");
                         if (_toast != null) _toast(rc == 0 ? "已移除开机自启任务" : "移除失败 (rc=" + rc + ")", rc == 0 ? AlertSeverity.Success : AlertSeverity.Danger);
@@ -230,8 +250,16 @@ namespace Omen8F06Hub.UI.Pages
                 }
                 else
                 {
+                    string installed=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"AXION","AXION.exe");
+                    if (!string.Equals(installed,exe,StringComparison.OrdinalIgnoreCase) ||
+                        (System.IO.File.GetAttributes(exe) & System.IO.FileAttributes.ReparsePoint)!=0 ||
+                        (System.IO.File.GetAttributes(System.IO.Path.GetDirectoryName(exe)) & System.IO.FileAttributes.ReparsePoint)!=0)
+                    {
+                        if (_toast!=null) _toast("请先用安装版部署到 Program Files 再启用管理员自启。",AlertSeverity.Warning);
+                        return;
+                    }
                     if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "创建开机免 UAC 自启任务",
-                        "将创建最高权限计划任务 Omen8F06HubAutoStart（开机静默启动至托盘 --tray --unlock-live）。确认创建？", "创建"))
+                        "将创建最高权限计划任务 AXIONAutoStart（开机静默启动至托盘 --tray --unlock-live）。确认创建？", "创建"))
                     {
                         string args = string.Format("/Create /TN {0} /TR \"\\\"{1}\\\" --tray --unlock-live\" /SC ONLOGON /RL HIGHEST /F", taskName, exe);
                         int rc = RunSchtasks(args);
@@ -244,16 +272,18 @@ namespace Omen8F06Hub.UI.Pages
 
         private static int RunSchtasks(string args)
         {
-            ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", args) { UseShellExecute = false, CreateNoWindow = true };
+            ProcessStartInfo psi = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,"schtasks.exe"), args) { UseShellExecute = false, CreateNoWindow = true };
             using (Process p = Process.Start(psi)) { p.WaitForExit(5000); return p.ExitCode; }
         }
 
         public void UpdateTelemetry(TelemetrySnapshot s)
         {
             if (s == null) return;
-            if (_simToggle.IsChecked != _coord.Config.ForceSimulationMode)
-                _simToggle.IsChecked = _coord.Config.ForceSimulationMode;
+            if (_simToggle.IsChecked != _coord.IsSimulationMode)
+                _simToggle.IsChecked = _coord.IsSimulationMode;
 
+            RefreshGuard();
+            if (!_coord.Advanced) return;
             _healthPanel.Children.Clear();
             AddHealth("HP WMI", s.WmiHealth);
             AddHealth("AMD SMN 温控", s.EcHealth);
@@ -279,6 +309,7 @@ namespace Omen8F06Hub.UI.Pages
 
         public void RefreshLogs()
         {
+            if (_logBox==null) return;
             LogEntry[] arr = AppLogger.Snapshot();
             StringBuilder sb = new StringBuilder();
             int start = Math.Max(0, arr.Length - 100);

@@ -2,29 +2,26 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using AXION.UI.Controls;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
 
-namespace Omen8F06Hub.UI.Theme
+namespace AXION.UI.Theme
 {
-    /// <summary>
-    /// Windows 11 Fluent 极简暗黑设计系统（1:1 对齐 OmenXHub / Windows 11 设置风格）。
-    /// </summary>
     public static class UiFactory
     {
-        // Authentic Windows 11 Neutral Mica Dark Layers
-        public static readonly SolidColorBrush BgWindow = FreezeBrush(0x1C, 0x1C, 0x1C);       // 外框 & 80px 侧栏
-        public static readonly SolidColorBrush BgSidebar = FreezeBrush(0x1C, 0x1C, 0x1C);
-        public static readonly SolidColorBrush BgContent = FreezeBrush(0x24, 0x24, 0x24);      // 主内容圆角承托层
-        public static readonly SolidColorBrush BgCard = FreezeBrush(0x2C, 0x2C, 0x2C);         // 无边框柔暗卡片
-        public static readonly SolidColorBrush BgCardElevated = FreezeBrush(0x32, 0x32, 0x32);
-        public static readonly SolidColorBrush BgInnerWell = FreezeBrush(0x22, 0x22, 0x22);
+        public static readonly SolidColorBrush BgWindow = FreezeBrush(13,14,16);
+        public static readonly SolidColorBrush BgSidebar = FreezeBrush(14,15,17);
+        public static readonly SolidColorBrush BgContent = BgWindow;
+        public static readonly SolidColorBrush BgCard = FreezeBrush(22,24,27);
+        public static readonly SolidColorBrush BgCardElevated = FreezeBrush(34,36,41);
+        public static readonly SolidColorBrush BgInnerWell = FreezeBrush(16,17,20);
         public static readonly SolidColorBrush BorderSubtle = FreezeAlphaBrush(24, 255, 255, 255);
         public static readonly SolidColorBrush BorderBright = FreezeAlphaBrush(42, 255, 255, 255);
 
         // Windows 11 Fluent Accent & Clean Telemetry Semantics
-        public static readonly SolidColorBrush AccentBlue = FreezeBrush(0x60, 0xCD, 0xFF);
+        public static readonly SolidColorBrush AccentBlue = FreezeBrush(0x65, 0xB8, 0xFF);
         public static readonly SolidColorBrush AccentCrimson = FreezeBrush(0xEF, 0x44, 0x44);  // 仅用于真实告警/危险
         public static readonly SolidColorBrush AccentCyan = FreezeBrush(0x60, 0xCD, 0xFF);
         public static readonly SolidColorBrush AccentEmerald = FreezeBrush(0x4A, 0xDE, 0x80);
@@ -33,7 +30,7 @@ namespace Omen8F06Hub.UI.Theme
 
         public static readonly SolidColorBrush TextPrimary = FreezeBrush(0xFF, 0xFF, 0xFF);
         public static readonly SolidColorBrush TextSecondary = FreezeBrush(0xC5, 0xC5, 0xC5);
-        public static readonly SolidColorBrush TextMuted = FreezeBrush(0x96, 0x96, 0x96);
+        public static readonly SolidColorBrush TextMuted = FreezeBrush(0xA7, 0xAB, 0xB5);
 
         public static readonly FontFamily UiFont = new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
         public static readonly FontFamily MonoFont = new FontFamily("Segoe UI Variable Text, Consolas, Microsoft YaHei UI");
@@ -45,11 +42,19 @@ namespace Omen8F06Hub.UI.Theme
         {
             if (_themeDict != null) return _themeDict;
             Assembly asm = Assembly.GetExecutingAssembly();
-            using (Stream s = asm.GetManifestResourceStream("Omen8F06Hub.Themes.DarkTheme.xaml"))
+            using (Stream s = asm.GetManifestResourceStream("AXION.Themes.DarkTheme.xaml"))
             {
                 if (s != null)
                 {
-                    _themeDict = (ResourceDictionary)XamlReader.Load(s);
+                    if (!Motion.Enabled)
+                    {
+                        using (StreamReader reader=new StreamReader(s))
+                        {
+                            string xaml=System.Text.RegularExpressions.Regex.Replace(reader.ReadToEnd(),"0:0:0[.][0-9]+","0:0:0");
+                            _themeDict=(ResourceDictionary)XamlReader.Parse(xaml.Replace("PopupAnimation=\"Fade\"","PopupAnimation=\"None\""));
+                        }
+                    }
+                    else _themeDict = (ResourceDictionary)XamlReader.Load(s);
                     return _themeDict;
                 }
             }
@@ -89,6 +94,22 @@ namespace Omen8F06Hub.UI.Theme
             catch { return fallback; }
         }
 
+        private static FrameworkElement CardIcon(string glyph, Brush ink)
+        {
+            switch(glyph)
+            {
+                case "\uE713": return Graphite.Icon("diag",19,ink);
+                case "\uE72E": return Graphite.Icon("lock",19,ink);
+                case "\uE9D9": return Graphite.Icon("pulse",19,ink);
+                case "\uE8A7": return Graphite.Icon("tray",19,ink);
+                case "\uE790": return Graphite.Icon("light",19,ink);
+                case "\uE950": return Graphite.Icon("cpu",19,ink);
+                case "\uE7F4": return Graphite.Icon("laptop",19,ink);
+                case "\uE90F": return Graphite.Icon("tools",19,ink);
+                default: return CreateGlyph(glyph,16,ink);
+            }
+        }
+
         public static TextBlock CreateGlyph(string glyph, double size = 15, Brush color = null)
         {
             return new TextBlock
@@ -102,15 +123,15 @@ namespace Omen8F06Hub.UI.Theme
             };
         }
 
-        /// <summary>Windows 11 无边框圆角柔暗卡片（同 OmenXHub Preview/Dashboard.png）</summary>
+        /// <summary>石墨主题内容面板</summary>
         public static Border CreateCard(UIElement child, Thickness? margin = null, Thickness? padding = null)
         {
             return new Border
             {
                 Background = BgCard,
-                BorderBrush = FreezeAlphaBrush(14, 255, 255, 255),
+                BorderBrush = Graphite.Line,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(11),
                 Padding = padding ?? new Thickness(18, 15, 18, 15),
                 Margin = margin ?? new Thickness(0, 0, 0, 12),
                 Child = child
@@ -127,7 +148,7 @@ namespace Omen8F06Hub.UI.Theme
             DockPanel left = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
             if (!string.IsNullOrEmpty(glyph))
             {
-                TextBlock ic = CreateGlyph(glyph, 16, TextSecondary);
+                FrameworkElement ic = CardIcon(glyph, TextSecondary);
                 ic.Margin = new Thickness(0, 0, 12, 0);
                 DockPanel.SetDock(ic, Dock.Left);
                 left.Children.Add(ic);
@@ -135,8 +156,8 @@ namespace Omen8F06Hub.UI.Theme
             StackPanel txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             txt.Children.Add(new TextBlock
             {
-                Text = title,
-                FontSize = 13.5,
+                Text = title, TextWrapping = TextWrapping.Wrap,
+                FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
                 FontFamily = UiFont
@@ -146,7 +167,7 @@ namespace Omen8F06Hub.UI.Theme
                 txt.Children.Add(new TextBlock
                 {
                     Text = subtitle,
-                    FontSize = 11.5,
+                    FontSize = 12,
                     Foreground = TextMuted,
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 2, 0, 0),
@@ -204,14 +225,14 @@ namespace Omen8F06Hub.UI.Theme
             };
             if (!string.IsNullOrEmpty(glyph))
             {
-                TextBlock ic = CreateGlyph(glyph, 15, TextSecondary);
+                FrameworkElement ic = CardIcon(glyph, Graphite.Red);
                 ic.Margin = new Thickness(0, 0, 8, 0);
                 sp.Children.Add(ic);
             }
             sp.Children.Add(new TextBlock
             {
                 Text = title,
-                FontSize = 14.5,
+                FontSize = 16,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
                 FontFamily = UiFont
@@ -230,7 +251,7 @@ namespace Omen8F06Hub.UI.Theme
             StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             if (!string.IsNullOrEmpty(glyph))
             {
-                TextBlock ic = CreateGlyph(glyph, 14, TextSecondary);
+                FrameworkElement ic = CardIcon(glyph, Graphite.Red);
                 ic.Margin = new Thickness(0, 0, 8, 0);
                 left.Children.Add(ic);
             }
@@ -273,6 +294,7 @@ namespace Omen8F06Hub.UI.Theme
         public static Button CreatePrimaryButton(string text, RoutedEventHandler onClick)
         {
             Button btn = new Button { Content = text, Style = GetStyle("PrimaryButtonStyle") };
+            Motion.Press(btn);
             if (onClick != null) btn.Click += onClick;
             return btn;
         }
@@ -280,6 +302,7 @@ namespace Omen8F06Hub.UI.Theme
         public static Button CreateSecondaryButton(string text, RoutedEventHandler onClick)
         {
             Button btn = new Button { Content = text, Style = GetStyle("SecondaryButtonStyle") };
+            Motion.Press(btn);
             if (onClick != null) btn.Click += onClick;
             return btn;
         }
@@ -287,6 +310,7 @@ namespace Omen8F06Hub.UI.Theme
         public static Button CreateDangerButton(string text, RoutedEventHandler onClick)
         {
             Button btn = new Button { Content = text, Style = GetStyle("DangerButtonStyle") };
+            Motion.Press(btn);
             if (onClick != null) btn.Click += onClick;
             return btn;
         }
@@ -312,7 +336,7 @@ namespace Omen8F06Hub.UI.Theme
                 Value = Math.Max(min, Math.Min(max, val)),
                 TickFrequency = tick,
                 IsSnapToTickEnabled = true,
-                Foreground = accent ?? AccentBlue,
+                Foreground = accent ?? Graphite.Red,
                 Style = GetStyle("ModernSliderStyle")
             };
         }
@@ -363,13 +387,15 @@ namespace Omen8F06Hub.UI.Theme
 
             dlg.Content = new Border
             {
-                Background = FreezeBrush(0x2C, 0x2C, 0x2C),
+                Background = BgCardElevated,
                 BorderBrush = FreezeAlphaBrush(40, 255, 255, 255),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Child = content
             };
 
+            cancelBtn.IsCancel = true;
+            dlg.Loaded += delegate { Motion.Reveal(content); };
             dlg.ShowDialog();
             return accepted;
         }

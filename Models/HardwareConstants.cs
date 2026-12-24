@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Omen8F06Hub.Models
+namespace AXION.Models
 {
     public enum ThermalMode : byte
     {
@@ -88,6 +88,8 @@ namespace Omen8F06Hub.Models
     /// </summary>
     public static class HardwareConstants
     {
+        public const string DeviceLabel = "OMEN 16";
+        public const string GpuDisplayName = "RTX 5060 Laptop";
         public const string ExpectedBoardId = "8F06";
         public const string PlatformCodename = "Khalilah_FR_N22RX4X6";
         public const string CpuModelHint = "AMD Ryzen 9 9955HX";

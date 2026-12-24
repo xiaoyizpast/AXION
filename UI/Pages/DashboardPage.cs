@@ -1,490 +1,503 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
-using Omen8F06Hub.Hardware;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Controls;
-using Omen8F06Hub.UI.Theme;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using AXION.Hardware;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Controls;
+using AXION.UI.Theme;
+using G = AXION.UI.Controls.Graphite;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
-    /// <summary>
-    /// 1:1 对标 OmenXHub 总览页（增补一键内存清理、磁盘空间柱状图、GPU优先预设与懒人快捷操作）。
-    /// </summary>
     public class DashboardPage : ScrollViewer
     {
-        private readonly HardwareCoordinator _coord;
-        private readonly Action<string, AlertSeverity> _toast;
-
-        private readonly Border _alertBanner;
-        private readonly TextBlock _alertText;
-        private readonly Button _killOghBtn;
-
-        private readonly SlimMetricBar _cpuTempBar;
-        private readonly SlimMetricBar _cpuUtilBar;
-        private readonly SlimMetricBar _cpuFanBar;
-        private readonly SlimMetricBar _cpuWattBar;
-        private readonly SlimMetricBar _cpuFreqBar;
-
-        private readonly SlimMetricBar _gpuTempBar;
-        private readonly SlimMetricBar _gpuUtilBar;
-        private readonly SlimMetricBar _gpuFanBar;
-        private readonly SlimMetricBar _gpuWattBar;
-        private readonly SlimMetricBar _gpuFreqBar;
-
-        private readonly MinimalRingGauge _ramRing;
-        private readonly TextBlock _ramUsedVal;
-        private readonly TextBlock _batPctVal;
-        private readonly TextBlock _batCareVal;
-
-        private readonly DiskStorageChart _diskChart;
-        private readonly TextBlock _diskSummaryText;
-        private int _lastDriveHash = -1;
-
-        private readonly TextBlock _sysModeVal;
-        private readonly TextBlock _sysFanVal;
-        private readonly TextBlock _sysPowerVal;
-        private readonly TextBlock _sysMuxVal;
-        private readonly TextBlock _sysAutoVal;
-        private readonly MinimalRingGauge _perfTendencyRing;
-
-        private readonly ComboBox _presetCombo;
-        private readonly TextBlock _presetDescText;
-        private readonly PresetRadarChart _radarChart;
-        private bool _suppressPresetEvent;
-
-        private readonly SparklineChart _tempSparkline;
-        private readonly TextBlock _limitsSummaryText;
-
-        public DashboardPage(HardwareCoordinator coord, Action<string, AlertSeverity> toast)
+        readonly HardwareCoordinator _coord;
+        readonly Action<string,AlertSeverity> _toast;
+        readonly Grid _body = new Grid();
+        readonly Grid _hero = new Grid { ClipToBounds=true };
+        readonly TextBlock _name = G.Label("",36,null,true);
+        readonly TextBlock _limits = G.Label("",15,UiFactory.TextSecondary);
+        readonly TextBlock _notice = G.Label("",13,UiFactory.AccentAmber);
+        readonly Meter _memory = new Meter("ram","内存");
+        readonly Meter _disk = new Meter("disk","存储");
+        readonly Chip _cpu = new Chip(false);
+        readonly Chip _gpu = new Chip(true);
+        readonly List<Border> _tiles = new List<Border>();
+        readonly Button _stopOgh;
+        readonly Border _alert;
+        readonly List<Button> _modes = new List<Button>();
+        readonly List<Button> _fans = new List<Button>();
+        readonly TextBlock _fanState = G.Label("",13,UiFactory.TextMuted);
+        string _active;
+        public DashboardPage(HardwareCoordinator coord,Action<string,AlertSeverity> toast)
         {
-            _coord = coord;
-            _toast = toast;
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
-            root.Children.Add(UiFactory.CreatePageHeader("实时状态"));
-
-            // 动态告警条（检测 OGH 抢写时带一键结束按钮）
-            DockPanel alertRow = new DockPanel();
-            _killOghBtn = UiFactory.CreateSecondaryButton("一键结束 OGH 冲突后台", delegate
+            _coord=coord; _toast=toast;
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled;
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+            _body.Margin=new Thickness(18,0,18,20);
+            _body.ColumnDefinitions.Add(new ColumnDefinition());
+            _body.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(14) });
+            _body.ColumnDefinitions.Add(new ColumnDefinition());
+            _body.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+            _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(30,GridUnitType.Star), MinHeight=148 });
+            _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(14) });
+            _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(40,GridUnitType.Star), MinHeight=199 });
+            _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(14) });
+            _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(29,GridUnitType.Star), MinHeight=149 });
+            var alerts=G.Columns(0,-1);
+            _notice.TextWrapping=TextWrapping.Wrap;
+            _notice.TextTrimming=TextTrimming.None;
+            G.Put(alerts,_notice);
+            _stopOgh=UiFactory.CreateSecondaryButton("结束冲突进程", delegate
             {
-                HardwareOpResult r = _coord.TryStopOghConflictProcess();
-                if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Danger);
+                if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this),"结束 OMEN 后台进程","将关闭 OmenCommandCenterBackground，官方控制中心的部分功能可能暂时不可用。","确认结束"))
+                    Result(_coord.TryStopOghConflictProcess());
             });
-            _killOghBtn.Padding = new Thickness(10, 4, 10, 4);
-            _killOghBtn.FontSize = 11.5;
-            _killOghBtn.Margin = new Thickness(10, 0, 0, 0);
-            _killOghBtn.Visibility = Visibility.Collapsed;
-            DockPanel.SetDock(_killOghBtn, Dock.Right);
-            alertRow.Children.Add(_killOghBtn);
-
-            _alertText = new TextBlock { FontSize = 12, Foreground = UiFactory.AccentAmber, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-            alertRow.Children.Add(_alertText);
-
-            _alertBanner = new Border
+            G.Put(alerts,_stopOgh,1);
+            _alert=UiFactory.CreateCard(alerts,new Thickness(0,0,0,12),new Thickness(14,10,14,10));
+            _alert.Visibility=Visibility.Collapsed;
+            Grid.SetColumnSpan(_alert,3); G.Put(_body,_alert);
+            BuildHero();
+            Tile(_cpu,0,3); Tile(_gpu,2,3);
+            BuildTools();
+            Content=_body;
+            SizeChanged+=delegate { Fit(); };
+            Loaded+=delegate { Fit(); Enter(); };
+            _alert.SizeChanged+=delegate {FitHeight();};
+            _coord.PresetsChanged+=delegate { Dispatcher.BeginInvoke(new Action(RefreshPreset)); };
+        }
+        void Fit()
+        {
+            FitHeight();
+            bool small=ActualWidth<870 || ActualHeight<610;
+            _name.FontSize=small?30:37;
+            _cpu.Resize(small); _gpu.Resize(small);
+            for(int i=1;i<_tiles.Count;i++)
+                _tiles[i].Padding=small?new Thickness(14,12,14,12):new Thickness(22,16,22,18);
+        }
+        void FitHeight()
+        {
+            double extra=_alert.Visibility==Visibility.Visible ? Math.Max(60,_alert.ActualHeight+12) : 0;
+            bool tight = ActualHeight < 552;
+            _body.Margin = new Thickness(18,0,18,tight ? 10 : 20);
+            _body.RowDefinitions[1].MinHeight=tight?132:148;
+            _body.RowDefinitions[3].MinHeight=tight?189:199;
+            _body.RowDefinitions[5].MinHeight=tight?138:149;
+            _body.Height=Math.Max((tight?487:524)+extra,Math.Floor(ActualHeight)-(tight?10:20));
+        }
+        void Result(HardwareOpResult r) { _toast(r.UserMessage,r.Success?AlertSeverity.Success:AlertSeverity.Warning); }
+        void Tile(UIElement content,int col,int row)
+        {
+            var tile=UiFactory.CreateCard(content,new Thickness(0),new Thickness(22,16,22,18));
+            tile.Background=new LinearGradientBrush(Color.FromRgb(25,27,30),Color.FromRgb(19,21,24),68);
+            G.Put(_body,tile,col,row); _tiles.Add(tile);
+        }
+        public void Enter()
+        {
+            for(int i=0;i<_tiles.Count;i++) Motion.Reveal(_tiles[i],i*34,13);
+            Motion.Sweep(_hero);
+        }
+        void BuildHero()
+        {
+            var art = new BitmapImage();
+            using(Stream stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("AXION.Themes.Graphite.png"))
             {
-                Background = UiFactory.FreezeAlphaBrush(24, 251, 191, 36),
-                BorderBrush = UiFactory.FreezeAlphaBrush(70, 251, 191, 36),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(14, 9, 14, 9),
-                Margin = new Thickness(0, 0, 0, 12),
-                Visibility = Visibility.Collapsed,
-                Child = alertRow
+                art.BeginInit(); art.CacheOption=BitmapCacheOption.OnLoad; art.StreamSource=stream; art.EndInit(); art.Freeze();
+            }
+            _hero.Background=new ImageBrush(art) { Stretch=Stretch.UniformToFill, AlignmentY=AlignmentY.Center };
+            _hero.SizeChanged+=delegate { _hero.Clip=new RectangleGeometry(new Rect(_hero.RenderSize),10,10); };
+            var veil=new LinearGradientBrush();
+            veil.StartPoint=new Point(0,.5); veil.EndPoint=new Point(1,.5);
+            veil.GradientStops.Add(new GradientStop(Color.FromArgb(243,25,27,30),0));
+            veil.GradientStops.Add(new GradientStop(Color.FromArgb(215,20,21,24),.26));
+            veil.GradientStops.Add(new GradientStop(Color.FromArgb(0,16,16,18),.55));
+            _hero.Children.Add(new Border { Background=veil });
+            var glint=new RadialGradientBrush(Color.FromArgb(70,255,118,80),Color.FromArgb(0,255,80,44)) { RadiusX=.22,RadiusY=.85 };
+            var glow=new Border { Background=glint, Opacity=0, IsHitTestVisible=false };
+            _hero.Children.Add(glow);
+            _hero.MouseMove+=delegate(object sender,MouseEventArgs e)
+            {
+                if(!Motion.Enabled) return;
+                Point pos=e.GetPosition(_hero);
+                glint.Center=glint.GradientOrigin=new Point(pos.X/Math.Max(1,_hero.ActualWidth),pos.Y/Math.Max(1,_hero.ActualHeight));
             };
-            root.Children.Add(_alertBanner);
-
-            // ─── Row 1: CPU | GPU ────────────────────────────────────────────
-            Grid row1 = MakeTwoColGrid();
-            StackPanel cpuBody = new StackPanel();
-            cpuBody.Children.Add(UiFactory.CreateCardHeader("\uE950", "CPU · Ryzen 9 9955HX"));
-            _cpuTempBar = new SlimMetricBar("温度 (°C)");
-            _cpuUtilBar = new SlimMetricBar("利用率");
-            _cpuFanBar = new SlimMetricBar("风扇");
-            _cpuWattBar = new SlimMetricBar("功耗");
-            _cpuFreqBar = new SlimMetricBar("频率");
-            cpuBody.Children.Add(_cpuTempBar);
-            cpuBody.Children.Add(_cpuUtilBar);
-            cpuBody.Children.Add(_cpuFanBar);
-            cpuBody.Children.Add(_cpuWattBar);
-            cpuBody.Children.Add(_cpuFreqBar);
-            Border cpuCard = UiFactory.CreateCard(cpuBody, new Thickness(0, 0, 7, 12));
-            Grid.SetColumn(cpuCard, 0);
-            row1.Children.Add(cpuCard);
-
-            StackPanel gpuBody = new StackPanel();
-            gpuBody.Children.Add(UiFactory.CreateCardHeader("\uE7F4", "GPU · RTX 5060 Laptop"));
-            _gpuTempBar = new SlimMetricBar("温度 (°C)");
-            _gpuUtilBar = new SlimMetricBar("利用率");
-            _gpuFanBar = new SlimMetricBar("风扇");
-            _gpuWattBar = new SlimMetricBar("功耗");
-            _gpuFreqBar = new SlimMetricBar("频率");
-            gpuBody.Children.Add(_gpuTempBar);
-            gpuBody.Children.Add(_gpuUtilBar);
-            gpuBody.Children.Add(_gpuFanBar);
-            gpuBody.Children.Add(_gpuWattBar);
-            gpuBody.Children.Add(_gpuFreqBar);
-            Border gpuCard = UiFactory.CreateCard(gpuBody, new Thickness(7, 0, 0, 12));
-            Grid.SetColumn(gpuCard, 1);
-            row1.Children.Add(gpuCard);
-            root.Children.Add(row1);
-
-            // ─── Row 2: 运存与一键清理 | 储存空间柱状图 (1:1 OmenXHub) ───────
-            Grid row2 = MakeTwoColGrid();
-
-            StackPanel ramBody = new StackPanel();
-            ramBody.Children.Add(UiFactory.CreateCardHeader("\uE964", "运存与电池"));
-            Grid ramRow = new Grid { Margin = new Thickness(0, 2, 0, 0) };
-            ramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            ramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            _ramRing = new MinimalRingGauge(88, "运存占用", Color.FromRgb(0x4A, 0xDE, 0x80));
-            _ramRing.Margin = new Thickness(6, 2, 20, 2);
-            Grid.SetColumn(_ramRing, 0);
-            ramRow.Children.Add(_ramRing);
-
-            StackPanel ramInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            _ramUsedVal = AddKvRow(ramInfo, "已用 / 总计", "-- / -- GB");
-            _batPctVal = AddKvRow(ramInfo, "电池电量", "--%");
-            _batCareVal = AddKvRow(ramInfo, "养护与刷新", "--");
-            Button cleanMemBtn = UiFactory.CreateSecondaryButton("一键清理内存", delegate
+            _hero.MouseEnter+=delegate { if(Motion.Enabled){glow.Opacity=1;glow.BeginAnimation(OpacityProperty,Motion.Tween(0,1,300));} };
+            _hero.MouseLeave+=delegate { glow.Opacity=0;glow.BeginAnimation(OpacityProperty,Motion.Tween(1,0,360)); };
+            if (!_coord.Advanced)
             {
-                HardwareOpResult r = _coord.TrimMemoryNow();
-                if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Warning);
-            });
-            cleanMemBtn.Margin = new Thickness(0, 7, 0, 0);
-            cleanMemBtn.HorizontalAlignment = HorizontalAlignment.Left;
-            cleanMemBtn.Padding = new Thickness(12, 5, 12, 5);
-            ramInfo.Children.Add(cleanMemBtn);
-            Grid.SetColumn(ramInfo, 1);
-            ramRow.Children.Add(ramInfo);
-            ramBody.Children.Add(ramRow);
-            Border ramCard = UiFactory.CreateCard(ramBody, new Thickness(0, 0, 7, 12));
-            Grid.SetColumn(ramCard, 0);
-            row2.Children.Add(ramCard);
-
-            // 右侧：储存空间柱状图
-            StackPanel diskBody = new StackPanel();
-            _diskSummaryText = new TextBlock { Text = "", FontSize = 11, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center };
-            diskBody.Children.Add(UiFactory.CreateCardHeader("\uEDA2", "储存空间", _diskSummaryText));
-            _diskChart = new DiskStorageChart();
-            diskBody.Children.Add(_diskChart);
-            Border diskCard = UiFactory.CreateCard(diskBody, new Thickness(7, 0, 0, 12));
-            Grid.SetColumn(diskCard, 1);
-            row2.Children.Add(diskCard);
-            root.Children.Add(row2);
-
-            // ─── Row 3: 系统状态 | 性能预设 + 4 轴雷达 + 懒人快捷操作 ───────
-            Grid row3 = MakeTwoColGrid();
-
-            StackPanel sysBody = new StackPanel();
-            sysBody.Children.Add(UiFactory.CreateCardHeader("\uE946", "系统状态"));
-            Grid sysRow = new Grid();
-            sysRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            sysRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            StackPanel sysLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            _sysModeVal = AddKvRowRightAligned(sysLeft, "性能模式", "--");
-            _sysFanVal = AddKvRowRightAligned(sysLeft, "风扇控制", "--");
-            _sysPowerVal = AddKvRowRightAligned(sysLeft, "电源状态", "--");
-            _sysMuxVal = AddKvRowRightAligned(sysLeft, "显卡输出", "--");
-            _sysAutoVal = AddKvRowRightAligned(sysLeft, "自动守护", "待命");
-            Grid.SetColumn(sysLeft, 0);
-            sysRow.Children.Add(sysLeft);
-
-            _perfTendencyRing = new MinimalRingGauge(84, "综合倾向", Color.FromRgb(0x60, 0xCD, 0xFF));
-            _perfTendencyRing.Margin = new Thickness(14, 0, 4, 0);
-            Grid.SetColumn(_perfTendencyRing, 1);
-            sysRow.Children.Add(_perfTendencyRing);
-            sysBody.Children.Add(sysRow);
-            Border sysCard = UiFactory.CreateCard(sysBody, new Thickness(0, 0, 7, 12));
-            Grid.SetColumn(sysCard, 0);
-            row3.Children.Add(sysCard);
-
-            // 性能预设 + 雷达图 + 懒人快捷按钮
-            StackPanel presetBody = new StackPanel();
-            Button savePresetBtn = UiFactory.CreateSecondaryButton("存为自定义", OnSaveCustomPreset);
-            savePresetBtn.Padding = new Thickness(10, 4, 10, 4);
-            savePresetBtn.FontSize = 11.5;
-            presetBody.Children.Add(UiFactory.CreateCardHeader("\uE73E", "性能预设", savePresetBtn));
-            Grid presetRow = new Grid();
-            presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            presetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            StackPanel presetLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-            _presetCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 6) };
-            RebuildPresetCombo();
-            _presetCombo.SelectionChanged += delegate
-            {
-                if (_suppressPresetEvent) return;
-                ComboBoxItem it = _presetCombo.SelectedItem as ComboBoxItem;
-                if (it == null) return;
-                string pid = it.Tag as string;
-                if (!string.IsNullOrEmpty(pid))
+                var block=new StackPanel { HorizontalAlignment=HorizontalAlignment.Left,
+                    VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(26,0,0,0) };
+                var headline=G.Row();
+                headline.Children.Add(_name);
+                _limits.Margin=new Thickness(16,6,0,0);
+                _limits.FontSize=13;
+                headline.Children.Add(_limits);
+                block.Children.Add(headline);
+                var presets=G.Row();
+                presets.Margin=new Thickness(0,17,0,0);
+                string[] icons={"leaf","balance","bolt","crown"};
+                foreach(var item in _coord.Config.Presets)
                 {
-                    _coord.ApplyPreset(pid);
-                    RefreshPresetVisuals();
+                    var profile=item;
+                    var button=G.Button(profile.Name,"SecondaryButtonStyle",delegate { _coord.QueuePreset(profile.Id); });
+                    var content=G.Row();
+                    var icon=G.Icon(icons[_modes.Count],19);
+                    content.Children.Add(icon);
+                    var title=G.Label(profile.Name,15,null,true);
+                    title.Margin=new Thickness(8,0,0,0);
+                    content.Children.Add(title);
+                    button.Content=content;
+                    button.Padding=new Thickness(0);
+                    button.ToolTip=profile.Subtitle;
+                    button.Tag=profile.Id;
+                    button.Width=97; button.Height=43;
+                    button.Margin=new Thickness(0,0,8,0);
+                    button.Background=UiFactory.FreezeAlphaBrush(230,24,26,29);
+                    presets.Children.Add(button); _modes.Add(button);
                 }
-            };
-            _presetDescText = new TextBlock
-            {
-                Text = "",
-                FontSize = 11,
-                Foreground = UiFactory.TextMuted,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 8)
-            };
-
-            WrapPanel lazyBar = new WrapPanel();
-            Button bGame = MakeTinyChip("一键开黑", delegate { _coord.ExecuteQuickAction("game_ready"); RefreshPresetVisuals(); });
-            Button bQuiet = MakeTinyChip("一键静音", delegate { _coord.ExecuteQuickAction("silent_library"); RefreshPresetVisuals(); });
-            Button bCool = MakeTinyChip("一键强冷", delegate { _coord.ExecuteQuickAction("cool_purge"); });
-            lazyBar.Children.Add(bGame);
-            lazyBar.Children.Add(bQuiet);
-            lazyBar.Children.Add(bCool);
-
-            presetLeft.Children.Add(_presetCombo);
-            presetLeft.Children.Add(_presetDescText);
-            presetLeft.Children.Add(lazyBar);
-            Grid.SetColumn(presetLeft, 0);
-            presetRow.Children.Add(presetLeft);
-
-            _radarChart = new PresetRadarChart();
-            Grid.SetColumn(_radarChart, 1);
-            presetRow.Children.Add(_radarChart);
-            presetBody.Children.Add(presetRow);
-            Border presetCard = UiFactory.CreateCard(presetBody, new Thickness(7, 0, 0, 12));
-            Grid.SetColumn(presetCard, 1);
-            row3.Children.Add(presetCard);
-            root.Children.Add(row3);
-
-            // ─── Row 4: 功耗墙摘要与 60s 温度趋势曲线 ────────────────────────
-            StackPanel trendBody = new StackPanel();
-            _limitsSummaryText = new TextBlock { Text = "PL1 --W · PL2 --W · TPP --W", FontSize = 11.5, Foreground = UiFactory.TextMuted, VerticalAlignment = VerticalAlignment.Center };
-            trendBody.Children.Add(UiFactory.CreateCardHeader("\uE945", "实时温度趋势 (60s)", _limitsSummaryText));
-            _tempSparkline = new SparklineChart("CPU 温度", Color.FromRgb(0x60, 0xCD, 0xFF), "GPU 温度", Color.FromRgb(0x36, 0xD3, 0x7A), 25, 100);
-            _tempSparkline.Height = 104;
-            trendBody.Children.Add(_tempSparkline);
-            root.Children.Add(UiFactory.CreateCard(trendBody, new Thickness(0, 0, 0, 0)));
-
-            Content = root;
-            _coord.PresetsChanged += delegate { Dispatcher.BeginInvoke(new Action(RebuildPresetCombo)); };
-            RefreshPresetVisuals();
-        }
-
-        private void RebuildPresetCombo()
-        {
-            _suppressPresetEvent = true;
-            try
-            {
-                _presetCombo.Items.Clear();
-                for (int i = 0; i < _coord.Config.Presets.Count; i++)
-                {
-                    PresetProfile p = _coord.Config.Presets[i];
-                    _presetCombo.Items.Add(new ComboBoxItem { Content = p.Name, Tag = p.Id });
-                }
-            }
-            finally { _suppressPresetEvent = false; }
-            RefreshPresetVisuals();
-        }
-
-        private void OnSaveCustomPreset(object sender, RoutedEventArgs e)
-        {
-            string name = "自定义 " + (_coord.Config.Presets.Count - 4);
-            HardwareOpResult r = _coord.SaveCurrentAsCustomPreset(name);
-            if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Danger);
-        }
-
-        public void UpdateTelemetry(TelemetrySnapshot s, TelemetryHistory hist)
-        {
-            if (s == null) return;
-
-            if (s.ThermalOverrideActive)
-            {
-                _alertText.Text = string.Format("高温安全熔断已接管风扇！CPU {0}°C / GPU {1}°C，已强制提速散热，待降温后自动恢复。", s.CpuTempC, s.GpuTempC);
-                _alertText.Foreground = UiFactory.AccentCrimson;
-                _alertBanner.Background = UiFactory.FreezeAlphaBrush(32, 239, 68, 68);
-                _alertBanner.BorderBrush = UiFactory.AccentCrimson;
-                _killOghBtn.Visibility = Visibility.Collapsed;
-                _alertBanner.Visibility = Visibility.Visible;
-            }
-            else if (s.CoCrashGuardTripped)
-            {
-                _alertText.Text = "检测到上次启用 SMU CO 降压期间发生异常重启，本次已自动跳过开机降压并恢复默认 0 偏移。";
-                _alertText.Foreground = UiFactory.AccentAmber;
-                _killOghBtn.Visibility = Visibility.Collapsed;
-                _alertBanner.Visibility = Visibility.Visible;
-            }
-            else if (s.OghBackgroundRunning)
-            {
-                _alertText.Text = "检测到官方 OmenCommandCenterBackground 仍在后台运行，会抢写键盘灯光、功耗墙与风扇。";
-                _alertText.Foreground = UiFactory.AccentAmber;
-                _alertBanner.Background = UiFactory.FreezeAlphaBrush(24, 251, 191, 36);
-                _alertBanner.BorderBrush = UiFactory.FreezeAlphaBrush(70, 251, 191, 36);
-                _killOghBtn.Visibility = Visibility.Visible;
-                _alertBanner.Visibility = Visibility.Visible;
+                block.Children.Add(presets);
+                _hero.Children.Add(block);
             }
             else
             {
-                _killOghBtn.Visibility = Visibility.Collapsed;
-                _alertBanner.Visibility = Visibility.Collapsed;
+            StackPanel info=new StackPanel { VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(30,0,0,0) };
+            info.Children.Add(G.Label("性能预设",17,UiFactory.TextSecondary));
+            Button choose=null;
+            choose=G.Button("切换预设","PlainButton",delegate { PresetPicker(choose); });
+            choose.HorizontalAlignment=HorizontalAlignment.Left;
+            choose.Margin=new Thickness(-7,5,0,6); choose.Padding=new Thickness(7,3,9,4);
+            var row=G.Row();
+            _name.MaxWidth=315;
+            row.Children.Add(_name);
+            var arrow=G.Icon("down",26);arrow.Margin=new Thickness(16,6,0,0);
+            row.Children.Add(arrow);
+            choose.Content=row;
+            choose.ToolTip="选择性能预设";
+            info.Children.Add(choose); info.Children.Add(_limits);
+            _hero.Children.Add(info);
+            var manage=G.Button("管理预设    →","PlainButton",delegate { Details(true); });
+            manage.FontSize=14; manage.FontWeight=FontWeights.SemiBold;
+            manage.Padding=new Thickness(12,7,12,7);
+            manage.Margin=new Thickness(0,0,14,12);
+            manage.HorizontalAlignment=HorizontalAlignment.Right;
+            manage.VerticalAlignment=VerticalAlignment.Bottom;
+            manage.Background=UiFactory.FreezeAlphaBrush(112,13,13,14);
+            _hero.Children.Add(manage);
             }
-
-            _cpuTempBar.Update(s.CpuTempC, 20, 100, s.CpuTempC.ToString(), SlimMetricBar.RatioToThermalColor(s.CpuTempC / 100.0));
-            _cpuUtilBar.Update(s.CpuUsagePct, 0, 100, string.Format("{0:F0}%", s.CpuUsagePct), Color.FromRgb(0x3E, 0xD5, 0x7A));
-            _cpuFanBar.Update(s.FanCpuRpm, 0, 5400, string.Format("{0} RPM", s.FanCpuRpm), Color.FromRgb(0x3E, 0xD5, 0x7A));
-            _cpuWattBar.Update(s.CpuPackageWatts, 0, 105, string.Format("{0:F1} W", s.CpuPackageWatts), SlimMetricBar.RatioToThermalColor(s.CpuPackageWatts / 105.0));
-            _cpuFreqBar.Update(s.CpuEstFreqMhz, 1000, 5400, string.Format("{0} MHz", s.CpuEstFreqMhz), Color.FromRgb(0x3E, 0xD5, 0x7A));
-
-            if (s.GpuAvailable)
-            {
-                _gpuTempBar.Update(s.GpuTempC, 20, 95, s.GpuTempC.ToString(), SlimMetricBar.RatioToThermalColor(s.GpuTempC / 95.0));
-                _gpuUtilBar.Update(s.GpuUsagePct, 0, 100, string.Format("{0}%", s.GpuUsagePct), Color.FromRgb(0x3E, 0xD5, 0x7A));
-                _gpuFanBar.Update(s.FanGpuRpm, 0, 5400, string.Format("{0} RPM", s.FanGpuRpm), Color.FromRgb(0x3E, 0xD5, 0x7A));
-                _gpuWattBar.Update(s.GpuPowerWatts, 0, 115, string.Format("{0:F1} W", s.GpuPowerWatts), SlimMetricBar.RatioToThermalColor(s.GpuPowerWatts / 115.0));
-                _gpuFreqBar.Update(s.GpuCoreClockMhz, 300, 2700, string.Format("{0} MHz", s.GpuCoreClockMhz), SlimMetricBar.RatioToThermalColor(s.GpuCoreClockMhz / 2700.0));
-            }
-            else
-            {
-                _gpuTempBar.Update(0, 0, 100, "--", Color.FromRgb(0x60, 0x60, 0x60));
-                _gpuUtilBar.Update(0, 0, 100, "休眠", Color.FromRgb(0x60, 0x60, 0x60));
-                _gpuFanBar.Update(s.FanGpuRpm, 0, 5400, string.Format("{0} RPM", s.FanGpuRpm), Color.FromRgb(0x3E, 0xD5, 0x7A));
-                _gpuWattBar.Update(0, 0, 115, "0.0 W", Color.FromRgb(0x60, 0x60, 0x60));
-                _gpuFreqBar.Update(0, 0, 2700, "--", Color.FromRgb(0x60, 0x60, 0x60));
-            }
-
-            _ramRing.Update(s.RamUsagePct / 100.0, s.RamUsagePct + "%", SlimMetricBar.RatioToThermalColor(s.RamUsagePct / 100.0));
-            _ramUsedVal.Text = string.Format("{0:F1} / {1:F1} GB", s.RamUsedGb, s.RamTotalGb);
-            _batPctVal.Text = string.Format("{0}% ({1})", s.BatteryPercent, s.PowerOnline ? (s.BatteryCharging ? "充电中" : "交流在线") : "离电");
-            _batCareVal.Text = string.Format("{0} · {1} Hz", s.EbhmBatteryHealthBit ? "80% 养护" : "标准满充", s.CurrentRefreshRateHz);
-
-            if (s.DiskDrives != null)
-            {
-                int hash = s.DiskDrives.Count;
-                for (int i = 0; i < s.DiskDrives.Count; i++) hash = hash * 31 + s.DiskDrives[i].UsagePct;
-                if (hash != _lastDriveHash)
-                {
-                    _lastDriveHash = hash;
-                    _diskChart.UpdateDrives(s.DiskDrives);
-                    _diskSummaryText.Text = string.Format("共 {0} 个本地分区", s.DiskDrives.Count);
-                }
-            }
-
-            _limitsSummaryText.Text = string.Format("PL1 {0}W · PL2 {1}W · TPP {2}W · TGP {3}W · IR {4}°C · CO {5}",
-                s.ActivePl1W, s.ActivePl2W, s.ActiveAtppW, s.GpuEnforcedLimitW, s.IrTempC,
-                s.CoEnabled ? (s.ActiveAllCoreCo + " 档") : "关");
-
-            if (hist != null)
-            {
-                _tempSparkline.UpdateSeries(hist.GetCpuTempSeries(), hist.GetGpuTempSeries(),
-                    string.Format("CPU {0}°C   GPU {1}°C   (60s 实时波动)", s.CpuTempC, s.GpuAvailable ? s.GpuTempC : 0));
-            }
-
-            PresetProfile cur = _coord.Config.GetActivePreset();
-            _sysModeVal.Text = HardwareConstants.GetThermalModeDisplayName((ThermalMode)s.RawHpcmByte);
-            _sysFanVal.Text = s.CleanCreekActive
-                ? string.Format("逆转除尘 {0}s", s.CleanCreekRemainingSec)
-                : GetFanModeLabel((FanControlMode)cur.FanModeInt);
-            _sysPowerVal.Text = s.PowerOnline ? "交流电源" : string.Format("电池供电 ({0}%)", s.BatteryPercent);
-            _sysPowerVal.Foreground = s.PowerOnline ? UiFactory.AccentEmerald : UiFactory.AccentAmber;
-            _sysMuxVal.Text = HardwareConstants.GetGraphicsModeDisplayName(s.CurrentGraphicsMode);
-            _sysAutoVal.Text = !string.IsNullOrEmpty(s.ActiveGameProcess)
-                ? ("游戏加速: " + s.ActiveGameProcess)
-                : (_coord.Config.Automation.Enabled ? "自动联动运行中" : "已关闭");
-            _sysAutoVal.Foreground = !string.IsNullOrEmpty(s.ActiveGameProcess) ? UiFactory.AccentBlue : UiFactory.TextSecondary;
-
-            RefreshPresetVisuals();
+            Border tile=UiFactory.CreateCard(_hero,new Thickness(0),new Thickness(0));
+            Grid.SetColumnSpan(tile,3);G.Put(_body,tile,0,1);_tiles.Add(tile);
         }
-
-        private void RefreshPresetVisuals()
+        void PresetPicker(Button anchor)
         {
-            if (_presetDescText == null || _radarChart == null || _perfTendencyRing == null) return;
-            PresetProfile p = _coord.Config.GetActivePreset();
-            _suppressPresetEvent = true;
-            try
+            var list=new StackPanel();
+            var popup=new Popup { PlacementTarget=anchor, Placement=PlacementMode.Bottom,
+                StaysOpen=false, AllowsTransparency=true, PopupAnimation=Motion.Enabled?PopupAnimation.Fade:PopupAnimation.None };
+            foreach(var profile in _coord.Config.Presets.ToArray())
             {
-                for (int i = 0; i < _presetCombo.Items.Count; i++)
+                var p=profile;
+                Button item=G.Button(p.Name,"PlainButton",delegate { popup.IsOpen=false; _coord.QueuePreset(p.Id); });
+                var line=G.Columns(0,-1);
+                bool selected=p.Id==_coord.Config.ActivePresetId;
+                G.Put(line,G.Label(p.Name,15,selected?G.Red:UiFactory.TextPrimary,true));
+                G.Put(line,G.Label("PL1  "+p.CpuPl1W+" W",13,UiFactory.TextMuted),1);
+                item.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+                item.Padding=new Thickness(14,12,14,12);
+                if(selected) item.Background=UiFactory.FreezeBrush(55,32,33);
+                item.Content=line; item.ToolTip=p.Name;
+                list.Children.Add(item);
+            }
+            var scroll=new ScrollViewer { Content=list,MaxHeight=340,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            popup.Child=new Border { Child=scroll,Width=295,Background=UiFactory.BgCardElevated, BorderBrush=UiFactory.BorderBright, BorderThickness=new Thickness(1),Padding=new Thickness(6),CornerRadius=new CornerRadius(10) };
+            popup.Opened+=delegate { Motion.Reveal(list); if(list.Children.Count>0) list.Children[0].Focus(); };
+            list.PreviewKeyDown+=delegate(object s,KeyEventArgs e) { if(e.Key==Key.Escape) { popup.IsOpen=false;anchor.Focus(); } };
+            popup.IsOpen=true;
+        }
+        void BuildTools()
+        {
+            var resources = new Grid();
+            resources.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+            resources.RowDefinitions.Add(new RowDefinition()); resources.RowDefinitions.Add(new RowDefinition());
+            var header=G.Columns(0,-1);
+            G.Put(header,G.Label("系统资源",19,null,true));
+            var more=G.Button("详情  ›","PlainButton",delegate { Details(false); });
+            more.Foreground=UiFactory.TextMuted;more.Padding=new Thickness(8,3,4,3);
+            G.Put(header,more,1);
+            G.Put(resources,header);G.Put(resources,_memory,0,1);G.Put(resources,_disk,0,2); Tile(resources,0,5);
+            if (!_coord.Advanced)
+            {
+                var fans=G.Columns(0,12,0);
+                fans.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+                fans.RowDefinitions.Add(new RowDefinition());
+                var fanTitle=G.Columns(0,-1);
+                G.Put(fanTitle,G.Label("风扇控制",19,null,true));
+                G.Put(fanTitle,_fanState,1);
+                fanTitle.Margin=new Thickness(0,0,0,12); Grid.SetColumnSpan(fanTitle,3);
+                G.Put(fans,fanTitle);
+                for(int i=0;i<2;i++)
                 {
-                    ComboBoxItem it = _presetCombo.Items[i] as ComboBoxItem;
-                    if (it != null && string.Equals(it.Tag as string, p.Id, StringComparison.OrdinalIgnoreCase))
+                    bool boost=i==1;
+                    string name=boost?"强冷":"自动";
+                    Button btn=G.Button(name,"SecondaryButtonStyle",delegate {
+                        if (boost && _coord.IsBoostActive) _coord.QueueQuickAction("fan_auto");
+                        else _coord.QueueQuickAction(boost?"cool_purge":"fan_auto");
+                    });
+                    var row=G.Row();
+                    var icon=G.Icon(boost?"cool":"fan",29);row.Children.Add(icon);
+                    var label=G.Label(name,17,null,true);
+                    label.Margin=new Thickness(11,0,0,0);
+                    row.Children.Add(label);btn.Content=row;
+                    btn.ToolTip=boost?"双扇目标 5000 RPM，再点一次恢复自动":"由 BIOS 根据温度自动调节";
+                    btn.MouseEnter+=delegate
                     {
-                        _presetCombo.SelectedIndex = i;
-                        break;
-                    }
+                        if(!Motion.Enabled)return;
+                        var rotate=new RotateTransform();icon.RenderTransformOrigin=new Point(.5,.5);
+                        icon.RenderTransform=rotate;
+                        rotate.BeginAnimation(RotateTransform.AngleProperty,Motion.Tween(-90,0,460));
+                    };
+                    G.Put(fans,btn,i*2,1); _fans.Add(btn);
                 }
+                Tile(fans,2,5);
+                return;
             }
-            finally { _suppressPresetEvent = false; }
-
-            _presetDescText.Text = p.Subtitle;
-
-            double cpuScore = Math.Min(1.0, p.CpuPl1W / 105.0);
-            double gpuScore = (p.GpuCtgp && p.GpuPpab) ? (0.86 + Math.Max(0, p.GpuCoreOffsetMhz) / 1000.0) : 0.35;
-            double batteryScore = Math.Max(0.15, 1.0 - cpuScore * 0.72 - (p.GpuPpab ? 0.18 : 0.0));
-            double quietScore = Math.Max(0.15, 1.0 - cpuScore * 0.65 - (p.ThermalModeByte == (byte)ThermalMode.Unleashed_L8 ? 0.25 : 0.0));
-            _radarChart.UpdateScores(cpuScore, gpuScore, batteryScore, quietScore);
-
-            double tendency = Math.Min(1.0, Math.Max(0.18, (cpuScore * 0.52 + gpuScore * 0.48)));
-            _perfTendencyRing.Update(tendency, string.Format("{0:F0}%", tendency * 100.0), SlimMetricBar.RatioToThermalColor(tendency));
-        }
-
-        private static string GetFanModeLabel(FanControlMode m)
-        {
-            switch (m)
+            var commands=G.Columns(0,10,0,10,0);
+            commands.RowDefinitions.Add(new RowDefinition{ Height=GridLength.Auto });commands.RowDefinitions.Add(new RowDefinition());
+            var caption=G.Label("快捷操作",19,null,true);
+            caption.Margin=new Thickness(0,0,0,14);Grid.SetColumnSpan(caption,5);G.Put(commands,caption);
+            Action<string,string,string,int> make=delegate(string glyph,string name,string key,int col)
             {
-                case FanControlMode.AutoBios: return "BIOS 自动";
-                case FanControlMode.OfficialDefaultCurve: return "官方静音曲线";
-                case FanControlMode.OfficialPerformanceCurve: return "官方狂暴曲线";
-                case FanControlMode.OfficialUnleashedCurve: return "官方大师曲线";
-                case FanControlMode.CustomCurve: return "自定义曲线";
-                case FanControlMode.ManualFixed: return "手动锁速";
-                default: return "自动";
+                Button action=G.Button(name,"SecondaryButtonStyle",delegate { _coord.QueueQuickAction(key); });
+                action.Padding=new Thickness(0); action.Background=Brushes.Transparent;
+                action.BorderBrush=UiFactory.FreezeBrush(84,88,95);
+                var group=new StackPanel();
+                var icon=G.Icon(glyph,33);
+                group.Children.Add(icon);
+                var label=G.Label(name,16,null,true);label.Margin=new Thickness(0,7,0,0);label.HorizontalAlignment=HorizontalAlignment.Center;
+                group.Children.Add(label);action.Content=group;
+                action.ToolTip=key=="game_ready"?"GPU 优先、最高刷新率并清理内存":key=="silent_library"?"切换至续航预设、关闭背光并启用效率模式":"临时强冷，双扇目标 5000 RPM。再次点击恢复原策略";
+                action.MouseEnter+=delegate
+                {
+                    action.BorderBrush=G.Red;label.Foreground=G.Red;
+                    if(!Motion.Enabled) return;
+                    var rotate=new RotateTransform();
+                    icon.RenderTransformOrigin=new Point(.5,.5);icon.RenderTransform=rotate;
+                    rotate.BeginAnimation(RotateTransform.AngleProperty,Motion.Tween(glyph=="cool"?-60:-12,0,410));
+                };
+                action.MouseLeave+=delegate {action.BorderBrush=UiFactory.FreezeBrush(84,88,95);label.Foreground=UiFactory.TextPrimary;};
+                G.Put(commands,action,col,1);
+            };
+            make("game","游戏加速","game_ready",0);make("quiet","静音","silent_library",2);make("cool","强冷","cool_purge",4);
+            Tile(commands,2,5);
+        }
+        static void Mark(Button button, bool selected)
+        {
+            if (button.Resources.Contains("active") && (bool)button.Resources["active"]==selected) return;
+            button.Resources["active"]=selected;
+            var row=(StackPanel)button.Content;
+            var path=(System.Windows.Shapes.Path)((Canvas)((Viewbox)row.Children[0]).Child).Children[0];
+            var title=(TextBlock)row.Children[1];
+            title.Foreground=path.Stroke=selected?G.Red:UiFactory.TextPrimary;
+            button.BorderBrush=selected?G.Red:UiFactory.FreezeBrush(70,73,78);
+            button.Background=selected?UiFactory.FreezeBrush(55,30,31):UiFactory.FreezeBrush(24,26,29);
+            if (selected && button.IsVisible) Motion.Reveal(row,0,4);
+        }
+
+        void RefreshPreset()
+        {
+            var p=_coord.Config.GetActivePreset();
+            bool changed=_active!=p.Id;
+            _name.Text=p.Name;
+            if (!_coord.Advanced)
+            {
+                _name.Text=p.Name+"模式";
+                _limits.Text=p.Subtitle;
+                foreach(var b in _modes) Mark(b,(string)b.Tag==p.Id);
+                Mark(_fans[0],!_coord.IsBoostActive); Mark(_fans[1],_coord.IsBoostActive);
+                _fanState.Text=_coord.Latest.ThermalOverrideActive ? "高温保护" :
+                    _coord.IsBoostActive ? "目标 5000 RPM" : "随温度调节";
+            }
+            else
+            {
+            _limits.Text=string.Format("PL1  {0} W      PL2  {1} W      TPP  {2} W",p.CpuPl1W,p.CpuPl2W,p.TppW);
+            _limits.ToolTip="预设目标值，实际功耗限制请查看管理预设";
+            }
+            if(changed && _active!=null && IsVisible)
+            {
+                Motion.Reveal(_name,0,9);Motion.Reveal(_limits,40,6);Motion.Sweep(_hero);
+            }
+            _active=p.Id;
+        }
+        public void UpdateTelemetry(TelemetrySnapshot s,TelemetryHistory history)
+        {
+            if(s==null)return;
+            RefreshPreset();
+            string alert=s.ThermalOverrideActive ? "高温保护已接管风扇，待温度恢复后自动解除。" :
+                s.CoCrashGuardTripped ? "上次降压会话异常中断，已跳过本次自动降压。" :
+                s.OghBackgroundRunning && !s.IsSimulationMode ? "检测到 OMEN 后台进程，可能同时修改风扇、功耗限制和键盘灯光。" : "";
+            if(!string.IsNullOrEmpty(s.LastErrorSummary)) alert+= "  "+s.LastErrorSummary;
+            if(s.CpuTempC<=0) alert+="  CPU 温度暂不可用。";
+            if(s.IrReductionW>0)alert+=string.Format("  机身温控正在限制功耗，PL1 目标为 {0} W。",Math.Max(15,_coord.Config.GetActivePreset().CpuPl1W-s.IrReductionW));
+            _alert.Visibility=alert.Length==0?Visibility.Collapsed:Visibility.Visible;
+            _stopOgh.Visibility=_coord.Advanced && s.OghBackgroundRunning && !s.IsSimulationMode && !s.ThermalOverrideActive && !s.CoCrashGuardTripped ? Visibility.Visible:Visibility.Collapsed;
+            _notice.Text=alert.Trim();
+            _notice.Foreground=s.ThermalOverrideActive?G.Red:UiFactory.AccentAmber;
+            FitHeight();
+            _cpu.Update(s,history.GetCpuTempSeries());_gpu.Update(s,history.GetGpuTempSeries());
+            _memory.Update(s.RamUsedGb,s.RamTotalGb,true);
+            double used=0,total=0;
+            if(s.DiskDrives!=null) foreach(var drive in s.DiskDrives){used+=drive.UsedGb;total+=drive.TotalGb;}
+            _disk.Update(used,total,false);
+        }
+        void Details(bool presets)
+        {
+            var s=_coord.Latest;
+            var p=_coord.Config.GetActivePreset();
+            Window dlg=new Window { Owner=Window.GetWindow(this), Title=presets?"管理预设":"系统资源", WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                Background=UiFactory.BgWindow,Foreground=UiFactory.TextPrimary,FontFamily=UiFactory.UiFont,Width=540,
+                SizeToContent=SizeToContent.Height,MaxHeight=Math.Min(700,SystemParameters.WorkArea.Height-30),ResizeMode=ResizeMode.NoResize };
+            dlg.Resources.MergedDictionaries.Add(UiFactory.LoadThemeDictionary());
+            var body=new StackPanel { Margin=new Thickness(22) };
+            body.Children.Add(G.Label(presets?p.Name:"系统资源",22,null,true));
+            var data=new StackPanel { Margin=new Thickness(0,16,0,12) };
+            string[] modes={"BIOS 自动","均衡曲线","狂暴曲线","大师曲线","自定义曲线","手动定速"};
+            string fan=p.FanModeInt>=0 && p.FanModeInt<modes.Length?modes[p.FanModeInt]:"未知";
+            Action<string> line=delegate(string t){var l=G.Label(t,13,UiFactory.TextSecondary);l.Margin=new Thickness(0,4,0,4);data.Children.Add(l);};
+            line(string.Format("当前限制    PL1 {0} W     PL2 {1} W     TPP {2} W     TGP {3} W",s.ActivePl1W,s.ActivePl2W,s.ActiveAtppW,s.GpuEnforcedLimitW));
+            line(HardwareConstants.GetThermalModeDisplayName((ThermalMode)s.RawHpcmByte)+"    ·    "+(s.CleanCreekActive?"逆转除尘":fan)+"    ·    机身 "+(s.IrTempC>0?s.IrTempC+"°C":"—"));
+            line(HardwareConstants.GetGraphicsModeDisplayName(s.CurrentGraphicsMode)+"    ·    "+s.CurrentRefreshRateHz+" Hz    ·    "+(s.EbhmBatteryHealthBit?"80% 养护":"标准充电"));
+            line("自动化    "+(_coord.Config.Automation.Enabled?"已开启":"已关闭")+"     "+s.ActiveGameProcess+"    ·    CO "+(s.CoEnabled?s.ActiveAllCoreCo.ToString():"关"));
+            body.Children.Add(data);
+            var buttons=G.Row();buttons.HorizontalAlignment=HorizontalAlignment.Right;
+            if(presets)
+            {
+                var radar=new PresetRadarChart(); double cpu=p.CpuPl1W/105.0;
+                double gpu=p.GpuCtgp&&p.GpuPpab?Math.Min(1,.86+Math.Max(0,p.GpuCoreOffsetMhz)/1000.0):.35;
+                radar.UpdateScores(cpu,gpu,Math.Max(.15,1-cpu*.72-(p.GpuPpab?.18:0)),Math.Max(.15,1-cpu*.65));
+                var summary=G.Columns(-1,0);
+                G.Put(summary,radar);
+                var details=new StackPanel { Margin=new Thickness(22,0,0,0),VerticalAlignment=VerticalAlignment.Center };
+                details.Children.Add(G.Label("预设倾向     "+(cpu*.52+gpu*.48).ToString("P0"),16,null,true));
+                details.Children.Add(G.Label("GPU 偏移     "+p.GpuCoreOffsetMhz+" / "+p.GpuMemOffsetMhz+" MHz",13,UiFactory.TextSecondary));
+                G.Put(summary,details,1);
+                body.Children.Add(UiFactory.CreateCard(summary));
+                var input=new TextBox { Text="自定义 "+Math.Max(1,_coord.Config.Presets.Count-4),MaxLength=24,Margin=new Thickness(0,0,0,16),Padding=new Thickness(12,8,12,8),Background=UiFactory.BgCard,Foreground=Brushes.White,BorderBrush=G.Line,CaretBrush=Brushes.White };
+                body.Children.Add(input);
+                buttons.Children.Add(UiFactory.CreatePrimaryButton("另存为自定义预设",delegate { Result(_coord.SaveCurrentAsCustomPreset(input.Text));dlg.Close(); }));
+            }
+            else
+            {
+                var disk=new DiskStorageChart();disk.UpdateDrives(s.DiskDrives);
+                body.Children.Add(UiFactory.CreateCard(disk));
+                buttons.Children.Add(UiFactory.CreatePrimaryButton("清理内存",delegate {dlg.Close();Result(_coord.TrimMemoryNow());}));
+            }
+            Button close=UiFactory.CreateSecondaryButton("关闭",delegate {dlg.Close();});close.Margin=new Thickness(9,0,0,0);close.IsCancel=true;buttons.Children.Add(close);
+            body.Children.Add(buttons);dlg.Content=new ScrollViewer { Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            dlg.Loaded+=delegate {Motion.Reveal(body);};dlg.ShowDialog();
+        }
+
+        class Meter : Grid
+        {
+            readonly TextBlock _value=G.Label("—",15);
+            readonly ScaleTransform _scale=new ScaleTransform(0,1);
+            public Meter(string key,string name)
+            {
+                ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(76)});
+                ColumnDefinitions.Add(new ColumnDefinition());
+                ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(123)});
+                var head=G.Row();head.Children.Add(G.Icon(key,21));
+                var label=G.Label(name,15);label.Margin=new Thickness(10,0,0,0);head.Children.Add(label);G.Put(this,head);
+                var track=new Border { Height=6, CornerRadius=new CornerRadius(3),Background=UiFactory.FreezeBrush(65,69,77) };
+                track.Child=new Border { CornerRadius=new CornerRadius(3),RenderTransform=_scale,
+                    Background=new LinearGradientBrush(Color.FromRgb(244,56,49),Color.FromRgb(255,104,80),0) };
+                G.Put(this,track,1); _value.HorizontalAlignment=HorizontalAlignment.Right;G.Put(this,_value,2);
+            }
+            public void Update(double used,double total,bool fractional)
+            {
+                _value.Text=total<=0?"—":string.Format(fractional?"{0:F1} / {1:0.#} GB":"{0:0} / {1:0} GB",used,total);
+                double target=total<=0?0:Math.Max(0,Math.Min(1,used/total));
+                double prev=_scale.ScaleX;
+                _scale.ScaleX=target;
+                if(IsVisible && Math.Abs(target-prev)>.001)_scale.BeginAnimation(ScaleTransform.ScaleXProperty,Motion.Tween(prev,target,520));
             }
         }
-
-        private static Button MakeTinyChip(string text, Action onClick)
+        class Chip : Grid
         {
-            Button b = UiFactory.CreateSecondaryButton(text, delegate { if (onClick != null) onClick(); });
-            b.Padding = new Thickness(9, 4, 9, 4);
-            b.FontSize = 11;
-            b.Margin = new Thickness(0, 0, 6, 4);
-            return b;
-        }
-
-        private static Grid MakeTwoColGrid()
-        {
-            Grid g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            return g;
-        }
-
-        private static TextBlock AddKvRow(StackPanel parent, string key, string initVal)
-        {
-            Grid g = new Grid { Margin = new Thickness(0, 3, 0, 3) };
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            TextBlock k = new TextBlock { Text = key, FontSize = 12, Foreground = UiFactory.TextMuted };
-            TextBlock v = new TextBlock { Text = initVal, FontSize = 12.5, Foreground = UiFactory.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis };
-            Grid.SetColumn(k, 0); Grid.SetColumn(v, 1);
-            g.Children.Add(k); g.Children.Add(v);
-            parent.Children.Add(g);
-            return v;
-        }
-
-        private static TextBlock AddKvRowRightAligned(StackPanel parent, string key, string initVal)
-        {
-            DockPanel dp = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
-            TextBlock v = new TextBlock { Text = initVal, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = UiFactory.TextPrimary };
-            DockPanel.SetDock(v, Dock.Right);
-            dp.Children.Add(v);
-            dp.Children.Add(new TextBlock { Text = key, FontSize = 12, Foreground = UiFactory.TextMuted });
-            parent.Children.Add(dp);
-            return v;
+            readonly bool _gpu;
+            readonly TemperatureTrace _trace;
+            readonly TextBlock _temperature=G.Label("—",56,null,true);
+            readonly TextBlock _unit=G.Label("°C",23,null,true);
+            readonly TextBlock[] _values=new TextBlock[4];
+            public Chip(bool gpu)
+            {
+                _gpu=gpu;
+                var tone=gpu?G.Ice:G.Red;
+                RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+                RowDefinitions.Add(new RowDefinition());
+                RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+                var title=G.Row();title.Children.Add(G.Icon(gpu?"card":"cpu",29,tone));
+                var chip=G.Label(gpu?"GPU":"CPU",20,null,true);
+                chip.Margin=new Thickness(11,0,15,0);title.Children.Add(chip);
+                title.Children.Add(new Border { Height=16,Width=1,Margin=new Thickness(0,0,14,0),Background=UiFactory.BorderBright });
+                title.Children.Add(G.Label(gpu?HardwareConstants.GpuDisplayName:HardwareConstants.CpuModelHint,14.5,UiFactory.TextSecondary));G.Put(this,title);
+                var mid=G.Columns(-1,0);
+                var reading=G.Row();
+                _temperature.FontFamily=G.Numbers;_unit.Margin=new Thickness(5,0,22,0);
+                reading.Children.Add(_temperature);reading.Children.Add(_unit);
+                G.Put(mid,reading);
+                _trace=new TemperatureTrace(tone) { Margin=new Thickness(7,12,1,12),MaxHeight=125 };
+                G.Put(mid,_trace,1);G.Put(this,mid,0,1);
+                var stats=G.Columns(0,0,0,0);
+                stats.ColumnDefinitions[0].Width=new GridLength(.82,GridUnitType.Star);
+                stats.ColumnDefinitions[2].Width=new GridLength(1.12,GridUnitType.Star);
+                stats.ColumnDefinitions[3].Width=new GridLength(1.15,GridUnitType.Star);
+                string[] labels={"利用率","功耗","频率","风扇"};
+                for(int i=0;i<4;i++)
+                {
+                    var group=new StackPanel();
+                    group.Children.Add(G.Label(labels[i],14,UiFactory.TextSecondary));
+                    _values[i]=G.Label("—",18,null,true);_values[i].FontFamily=G.Numbers;
+                    _values[i].Margin=new Thickness(0,4,0,0);
+                    group.Children.Add(_values[i]);
+                    G.Put(stats,new Border { BorderBrush=G.Line, BorderThickness=new Thickness(i==0?0:1,0,0,0), Padding=new Thickness(i==0?0:12,0,0,0), Child=group },i);
+                }
+                G.Put(this,new Border { Child=stats,BorderBrush=G.Line,BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(0,13,0,0) },0,2);
+            }
+            public void Resize(bool small)
+            {
+                _temperature.FontSize=small?45:56;
+                foreach(var v in _values) v.FontSize=small?14.5:18.5;
+            }
+            public void Update(TelemetrySnapshot s,double[] points)
+            {
+                bool shown=!_gpu||s.GpuAvailable;
+                int temp=_gpu?s.GpuTempC:s.CpuTempC;
+                string text=shown && temp>0 ? temp.ToString() : "—";
+                if (_temperature.Text!=text && IsVisible && Motion.Enabled)
+                {
+                    var move=new TranslateTransform();
+                    _temperature.RenderTransform=move;
+                    move.BeginAnimation(TranslateTransform.YProperty,Motion.Tween(3,0,270));
+                }
+                _temperature.Text=text;_temperature.Foreground=s.ThermalOverrideActive?G.Red:UiFactory.TextPrimary;
+                _unit.Visibility=shown && temp>0 ? Visibility.Visible:Visibility.Collapsed;
+                _trace.ToolTip=shown?"温度趋势 · 最近 60 秒":"独显休眠或暂不可用";
+                _trace.Sample(points,s.Timestamp);
+                double watts=_gpu?s.GpuPowerWatts:s.CpuPackageWatts;
+                int hz=_gpu?s.GpuCoreClockMhz:s.CpuEstFreqMhz;
+                int rpm=_gpu?s.FanGpuRpm:s.FanCpuRpm;
+                _values[0].Text=shown?(_gpu?s.GpuUsagePct:s.CpuUsagePct).ToString("0")+"%":"—";
+                _values[1].Text=shown&&watts>0?watts.ToString("0.#")+" W":"—";
+                _values[2].Text=shown&&hz>0?(hz/1000.0).ToString("0.00")+" GHz":"—";
+                _values[3].Text=rpm<0?"—":rpm+" RPM";
+            }
         }
     }
 }

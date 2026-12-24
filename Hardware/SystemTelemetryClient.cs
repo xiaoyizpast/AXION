@@ -6,10 +6,10 @@ using System.Management;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using Microsoft.Win32;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
+using AXION.Models;
+using AXION.Services;
 
-namespace Omen8F06Hub.Hardware
+namespace AXION.Hardware
 {
     public class BatteryTelemetry
     {
@@ -188,8 +188,8 @@ namespace Omen8F06Hub.Hardware
         {
             BatteryTelemetry bt = new BatteryTelemetry
             {
-                Percent = 100,
-                PowerOnline = true,
+                Percent = -1,
+                PowerOnline = false,
                 FullCapMwh = _cachedFullCap,
                 DesignCapMwh = _cachedDesignCap
             };
@@ -251,8 +251,8 @@ namespace Omen8F06Hub.Hardware
         {
             EnvironmentConflictInfo info = new EnvironmentConflictInfo
             {
-                BoardProduct = "8F06",
-                BiosVersion = "F.04"
+                BoardProduct = "",
+                BiosVersion = ""
             };
             try
             {
@@ -624,7 +624,7 @@ namespace Omen8F06Hub.Hardware
         {
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo("powercfg.exe", "/GETACTIVESCHEME")
+                ProcessStartInfo psi = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,"powercfg.exe"), "/GETACTIVESCHEME")
                 {
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -675,7 +675,7 @@ namespace Omen8F06Hub.Hardware
 
         private static int RunPowerCfg(string args)
         {
-            ProcessStartInfo psi = new ProcessStartInfo("powercfg.exe", args)
+            ProcessStartInfo psi = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,"powercfg.exe"), args)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true

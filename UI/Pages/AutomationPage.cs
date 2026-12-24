@@ -3,11 +3,11 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Omen8F06Hub.Models;
-using Omen8F06Hub.Services;
-using Omen8F06Hub.UI.Theme;
+using AXION.Models;
+using AXION.Services;
+using AXION.UI.Theme;
 
-namespace Omen8F06Hub.UI.Pages
+namespace AXION.UI.Pages
 {
     /// <summary>
     /// 懒人全自动场景引擎页（对标并简化 OmenXHub AutomationPage：无需写脚本，开箱即用插拔电/游戏加速/低电量/快捷操作）。
@@ -34,12 +34,11 @@ namespace Omen8F06Hub.UI.Pages
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
             AutomationConfig ac = _coord.Config.Automation;
-            StackPanel root = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
-            root.Children.Add(UiFactory.CreatePageHeader("懒人自动化"));
+            StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // ─── 总开关 + 实时状态 ─────────────────────────────────────────
             StackPanel masterRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _statusBadgeText = new TextBlock { Text = "守护运行中", FontSize = 12, Foreground = UiFactory.AccentEmerald, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            _statusBadgeText = new TextBlock { Text = "运行中", FontSize = 12, Foreground = UiFactory.AccentEmerald, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
             _masterToggle = UiFactory.CreateToggle("", ac.Enabled);
             _masterToggle.Click += delegate
             {
@@ -49,22 +48,22 @@ namespace Omen8F06Hub.UI.Pages
             };
             masterRight.Children.Add(_statusBadgeText);
             masterRight.Children.Add(_masterToggle);
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uE945", "启用全自动场景联动",
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uE945", "自动切换场景",
                 "后台低开销自动感知电源插拔、游戏启停与低电量，自动切换最佳预设与刷新率（退出游戏自动还原）", masterRight));
 
             // ─── 一键懒人快捷情景 (Quick Actions) ─────────────────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE768", "一键懒人快捷情景（托盘也可直接触发）"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE768", "快捷场景"));
             Grid quickGrid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
             quickGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             quickGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             quickGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            Border q1 = MakeQuickCard("\uE7FC", "一键游戏开黑", "GPU 优先 + 最高刷新率 + 锁 Win 键 + 清理内存", "立即开黑", new Thickness(0, 0, 6, 0),
-                delegate { _coord.ExecuteQuickAction("game_ready"); });
-            Border q2 = MakeQuickCard("\uE708", "一键图书馆静音", "超静音续航 + 60Hz + 关键盘背光 + EcoQoS", "立即静音", new Thickness(3, 0, 3, 0),
-                delegate { _coord.ExecuteQuickAction("silent_library"); });
-            Border q3 = MakeQuickCard("\uE9D9", "一键强冷清内存", "释放系统工作集内存 + 双风扇强冷急速降温", "立即降温", new Thickness(6, 0, 0, 0),
-                delegate { _coord.ExecuteQuickAction("cool_purge"); });
+            Border q1 = MakeQuickCard("\uE7FC", "游戏加速", "GPU 优先 + 最高刷新率 + 清理内存", "启动加速", new Thickness(0, 0, 6, 0),
+                delegate { _coord.QueueQuickAction("game_ready"); });
+            Border q2 = MakeQuickCard("\uE708", "静音模式", "超静音续航 + 60Hz + 关键盘背光 + EcoQoS", "立即静音", new Thickness(3, 0, 3, 0),
+                delegate { _coord.QueueQuickAction("silent_library"); });
+            Border q3 = MakeQuickCard("\uE9D9", "快速降温", "释放系统工作集内存 + 双风扇强冷急速降温", "立即降温", new Thickness(6, 0, 0, 0),
+                delegate { _coord.QueueQuickAction("cool_purge"); });
             Grid.SetColumn(q1, 0); Grid.SetColumn(q2, 1); Grid.SetColumn(q3, 2);
             quickGrid.Children.Add(q1); quickGrid.Children.Add(q2); quickGrid.Children.Add(q3);
             root.Children.Add(quickGrid);
@@ -117,7 +116,7 @@ namespace Omen8F06Hub.UI.Pages
                 "检测到外接显示器（无论多屏扩展或仅第二屏幕模式）时自动跳过所有刷新率切换，彻底防止 DP/HDMI 重握短暂黑屏（电源插拔同时内置 4 秒防抖）", chkExtGuard));
 
             // ─── 游戏自动加速感知 ──────────────────────────────────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE7FC", "游戏自动加速感知（启动即满血，关闭自动还原）"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE7FC", "游戏识别与自动加速"));
 
             StackPanel gameBox = new StackPanel();
             CheckBox chkGame = UiFactory.CreateToggle("开启游戏感知", ac.GameAutoBoostEnabled);
@@ -181,7 +180,7 @@ namespace Omen8F06Hub.UI.Pages
             addRow.Children.Add(bAddManual);
             gameBox.Children.Add(addRow);
 
-            gameBox.Children.Add(new TextBlock { Text = "已纳入监测的游戏进程（点击芯片可移除）：", FontSize = 11.5, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 6) });
+            gameBox.Children.Add(new TextBlock { Text = "已纳入监测的游戏进程（点击芯片可移除）：", FontSize = 12, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 6) });
             _gameChipsPanel = new WrapPanel();
             RebuildGameChips();
             gameBox.Children.Add(_gameChipsPanel);
@@ -223,7 +222,7 @@ namespace Omen8F06Hub.UI.Pages
                     RebuildGameChips();
                 });
                 chip.Padding = new Thickness(9, 4, 9, 4);
-                chip.FontSize = 11.5;
+                chip.FontSize = 12;
                 chip.Margin = new Thickness(0, 0, 6, 6);
                 _gameChipsPanel.Children.Add(chip);
             }
@@ -252,7 +251,7 @@ namespace Omen8F06Hub.UI.Pages
             }
             else
             {
-                _statusBadgeText.Text = "守护运行中";
+                _statusBadgeText.Text = "运行中";
                 _statusBadgeText.Foreground = UiFactory.AccentEmerald;
             }
         }
@@ -273,6 +272,16 @@ namespace Omen8F06Hub.UI.Pages
                 ComboBoxItem it = cb.SelectedItem as ComboBoxItem;
                 if (it != null && onChanged != null) onChanged(it.Tag as string);
             };
+            _coord.PresetsChanged += delegate
+            {
+                Dispatcher.BeginInvoke(new Action(delegate {
+                    while(cb.Items.Count < _coord.Config.Presets.Count)
+                    {
+                        var p=_coord.Config.Presets[cb.Items.Count];
+                        cb.Items.Add(new ComboBoxItem { Content=p.Name,Tag=p.Id });
+                    }
+                }));
+            };
             return cb;
         }
 
@@ -280,7 +289,7 @@ namespace Omen8F06Hub.UI.Pages
         {
             StackPanel sp = new StackPanel();
             sp.Children.Add(UiFactory.CreateCardHeader(glyph, title));
-            sp.Children.Add(new TextBlock { Text = desc, FontSize = 11.5, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap, MinHeight = 32, Margin = new Thickness(0, 0, 0, 10) });
+            sp.Children.Add(new TextBlock { Text = desc, FontSize = 12, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap, MinHeight = 32, Margin = new Thickness(0, 0, 0, 10) });
             Button b = UiFactory.CreatePrimaryButton(btnText, delegate { if (onClick != null) onClick(); });
             b.HorizontalAlignment = HorizontalAlignment.Left;
             sp.Children.Add(b);
