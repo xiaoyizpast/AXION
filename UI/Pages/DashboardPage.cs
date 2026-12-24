@@ -282,7 +282,7 @@ namespace AXION.UI.Pages
                 group.Children.Add(icon);
                 var label=G.Label(name,16,null,true);label.Margin=new Thickness(0,7,0,0);label.HorizontalAlignment=HorizontalAlignment.Center;
                 group.Children.Add(label);action.Content=group;
-                action.ToolTip=key=="game_ready"?"GPU 优先、最高刷新率并清理内存":key=="silent_library"?"切换至续航预设、关闭背光并启用效率模式":"临时强冷，双扇目标 5000 RPM。再次点击恢复原策略";
+                action.ToolTip=key=="game_ready"?"按自动化设置的游戏预设加速、最高刷新率并清理内存":key=="silent_library"?"切换至续航预设、关闭背光并启用效率模式":"临时强冷，双扇目标 5000 RPM。再次点击恢复原策略";
                 action.MouseEnter+=delegate
                 {
                     action.BorderBrush=G.Red;label.Foreground=G.Red;

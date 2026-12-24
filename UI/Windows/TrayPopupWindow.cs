@@ -172,6 +172,7 @@ namespace AXION.UI.Windows
             quickGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             Button bGame = MakeQuickBtn("一键开黑", delegate { _coord.QueueQuickAction("game_ready"); RefreshNow(); });
+            bGame.ToolTip = "应用自动化设置中的游戏加速预设、最高刷新率并清理内存";
             Button bQuiet = MakeQuickBtn("一键静音", delegate { _coord.QueueQuickAction("silent_library"); RefreshNow(); });
             Button bMem = MakeQuickBtn("清理内存", delegate { _coord.TrimMemoryNow(); RefreshNow(); });
             _hzBtn = MakeQuickBtn("切换刷新率", OnToggleRefreshRate);

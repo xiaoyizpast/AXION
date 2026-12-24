@@ -9,6 +9,7 @@ namespace AXION.Services
         private int _misses;
         private int _retries;
         public bool Mismatch { get; private set; }
+        public int Retries { get { return _retries; } }
 
         public void Reset(DateTime now)
         {

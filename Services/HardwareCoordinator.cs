@@ -790,12 +790,36 @@ namespace AXION.Services
             if (eval.ThermalOverrideActive && _tickCounter % 10 == 0 && _fanError.Length == 0)
                 RaiseNotice("高温保护中，已请求提高风扇转速",AlertSeverity.Danger);
 
-            if (Advanced && (DateTime.UtcNow-_lastIrCheck).TotalSeconds >= 30)
+            bool irCheckDue = (DateTime.UtcNow - _lastIrCheck).TotalSeconds >= 30
+                || (!_config.IrPl1ProtectionEnabled && _irPl1ReductionW > 0);
+            if (Advanced && irCheckDue)
             {
                 _lastIrCheck = DateTime.UtcNow;
-                int next = NextReduction(_irPl1ReductionW,snap.IrTempC,_config);
-                if (next != _irPl1ReductionW && ApplyTemporaryLimit(active,next).Success)
+                int prev = _irPl1ReductionW;
+                int next = NextReduction(prev, snap.IrTempC, _config);
+                if (next != prev && ApplyTemporaryLimit(active, next).Success)
+                {
                     _irPl1ReductionW = next;
+                    int targetPl1 = Math.Max(HardwareConstants.Pl1MinW, active.CpuPl1W - next);
+                    if (next > prev)
+                    {
+                        AppLogger.Audit("IR_LIMIT", string.Format("机身 IR {0}°C ≥ {1}°C，临时降功耗 -{2}W (PL1 目标 {3}W)",
+                            snap.IrTempC, _config.IrThrottleThresholdC, next, targetPl1));
+                        RaiseNotice(string.Format("机身 IR 偏热 ({0}°C)，已临时下调 PL1 至 {1}W (-{2}W)",
+                            snap.IrTempC, targetPl1, next), AlertSeverity.Warning);
+                    }
+                    else if (next == 0)
+                    {
+                        AppLogger.Audit("IR_LIMIT", string.Format("已解除 IR 临时降功耗，恢复 PL1 目标 {0}W (IR {1}°C)",
+                            targetPl1, snap.IrTempC));
+                        RaiseNotice(string.Format("已解除机身温度限额，PL1 恢复至 {0}W", targetPl1), AlertSeverity.Info);
+                    }
+                    else
+                    {
+                        AppLogger.Audit("IR_LIMIT", string.Format("机身 IR 回落至 {0}°C，临时降功耗减轻至 -{1}W (PL1 目标 {2}W)",
+                            snap.IrTempC, next, targetPl1));
+                    }
+                }
             }
         }
 
@@ -816,6 +840,13 @@ namespace AXION.Services
             return _wmi.SetPowerLimits(target,p.CpuPl2W,p.TppW,p.ThermalModeByte != (byte)ThermalMode.Balanced_L2);
         }
 
+        internal static bool ShouldWriteModeForFan(bool lastFamcAuto, bool readjust, int retryCount)
+        {
+            // Leave BIOS auto mode via GM1A, or re-assert GM1A only on the final readback retry
+            // so ordinary RPM dips do not spam GM1A and disturb EC power limits.
+            return lastFamcAuto || (readjust && retryCount >= 2);
+        }
+
         private HardwareOpResult SendFanTargets(FanEvaluationResult eval,PresetProfile profile, bool readjust)
         {
             if (IsSimulationMode)
@@ -826,15 +857,30 @@ namespace AXION.Services
             if (eval.ShouldUseBiosAuto) return ReleaseFan();
             if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，已拒绝软件定速");
             _guard.Arm();
+            bool needModeWrite = ShouldWriteModeForFan(_lastFamcAuto, readjust, _readback.Retries);
+            bool wasManualRetryMode = needModeWrite && !_lastFamcAuto && readjust;
             HardwareOpResult mode = null;
-            if (_lastFamcAuto || readjust)
+            if (needModeWrite)
             {
+                if (wasManualRetryMode)
+                    AppLogger.Audit("FAN", string.Format("风扇连续偏离目标（第 {0} 次重试），重申 GM1A 接管并同步功耗策略", _readback.Retries));
                 mode=_wmi.SetThermalMode((ThermalMode)profile.ThermalModeByte,false);
                 if (mode.Success) { _lastAppliedHpcmByte=profile.ThermalModeByte; _lastFamcAuto=false; }
                 else if (!eval.ThermalOverrideActive) return mode;
             }
             HardwareOpResult keep=_wmi.SetMaxFanOrKeepalive(false);
             HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(eval.TargetCpu100Rpm,eval.TargetGpu100Rpm);
+            if (wasManualRetryMode && mode != null && mode.Success && Advanced)
+            {
+                // GM1A may reset firmware NPCF limits on 8F06; restore active power policy after re-assert.
+                Thread.Sleep(300);
+                _wmi.SetGpuPowerPolicy(profile.GpuCtgp, profile.GpuPpab, _cachedDState, _cachedGpst);
+                bool applyTpp = profile.ThermalModeByte == (byte)ThermalMode.Performance_L7
+                    || profile.ThermalModeByte == (byte)ThermalMode.Unleashed_L8;
+                _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, profile.CpuPl1W - _irPl1ReductionW),
+                    profile.CpuPl2W, profile.TppW, applyTpp);
+                _forceWmiRefresh = true;
+            }
             if (!speed.Success) return speed;
             if (mode != null && !mode.Success) return mode;
             return keep;
@@ -1341,12 +1387,18 @@ namespace AXION.Services
                 if (!Advanced && actionKey != "cool_purge" && actionKey != "fan_auto") return AdvancedOnly();
                 if (actionKey == "game_ready")
                 {
-                    HardwareOpResult apply=ApplyPreset("gpu_priority","游戏加速");
+                    string configuredId = (_config.Automation != null) ? _config.Automation.GamePresetId : null;
+                    string targetId = (!string.IsNullOrEmpty(configuredId) && _config.FindPreset(configuredId) != null)
+                        ? configuredId
+                        : "gpu_priority";
+                    PresetProfile targetPreset = _config.FindPreset(targetId);
+                    string osdLabel = targetPreset != null ? ("游戏加速 · " + targetPreset.Name) : "游戏加速";
+                    HardwareOpResult apply = ApplyPreset(targetId, osdLabel);
                     if (!apply.Success) return apply;
                     AutomationEngine.TrySwitchHighestRefreshRate(this);
                     if (!IsSimulationMode) _sys.TrimMemoryWorkingSets();
-                    if (!IsSimulationMode) RaiseNotice("游戏加速设置已提交", AlertSeverity.Info);
-                    return HardwareOpResult.Ok("一键开黑已就绪");
+                    if (!IsSimulationMode) RaiseNotice("游戏加速设置已提交 · " + (targetPreset != null ? targetPreset.Name : targetId), AlertSeverity.Info);
+                    return HardwareOpResult.Ok("一键开黑已就绪 · " + (targetPreset != null ? targetPreset.Name : targetId));
                 }
                 if (actionKey == "silent_library")
                 {

@@ -19,7 +19,7 @@ namespace AXIONSetup
     internal static class SetupProgram
     {
         public const string AppName = "AXION";
-        public const string AppVersion = "1.1.0-rc.2";
+        public const string AppVersion = "1.1.0-rc.3";
         public const string Publisher = "xiaoyizpast (Open Source)";
         public const string RepoUrl = "https://github.com/xiaoyizpast/Omen8F06Hub";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AXION";

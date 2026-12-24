@@ -1,4 +1,4 @@
-# AXION · 轴子 · 1.1.0-rc.2
+# AXION · 轴子 · 1.1.0-rc.3
 
 AXION 是面向 Windows x64 的 WPF 应用，使用 .NET Framework 4.8。主题、免责协议和新图标已嵌入应用，包含 16 至 256 像素的 10 档图标。
 

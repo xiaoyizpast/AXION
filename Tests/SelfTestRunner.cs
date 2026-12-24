@@ -292,7 +292,11 @@ namespace AXION.Tests
                     Assert(coord.Latest.ActivePl1W == 105 && coord.Latest.GpuEnforcedLimitW == 115, "大师预设模拟遥测不匹配");
                     Assert(coord.ApplyGpuClockLimit(1800).Success && coord.Latest.GpuClockLimitMhz == 1800, "GPU 频率上限 1800 MHz 模拟设置失败");
                     Assert(coord.ApplyGpuClockLimit(0).Success && coord.Latest.GpuClockLimitMhz == 0, "GPU 频率上限还原失败");
-                    Assert(coord.ExecuteQuickAction("game_ready").Success, "一键开黑快捷操作失败");
+                    cfg.Automation.GamePresetId = "unleashed";
+                    Assert(coord.ExecuteQuickAction("game_ready").Success && coord.Config.ActivePresetId == "unleashed" && coord.Latest.ActivePl1W == 105, "一键开黑未遵循 GamePresetId=unleashed");
+                    cfg.Automation.GamePresetId = "missing_preset";
+                    Assert(coord.ExecuteQuickAction("game_ready").Success && coord.Config.ActivePresetId == "gpu_priority" && coord.Latest.ActivePl1W == 45, "一键开黑在预设缺失时应回退 gpu_priority");
+                    Assert(PawnIoHal.ComputeEstFreqMhz(200, 100, 2500.0) == 5000 && PawnIoHal.ComputeEstFreqMhz(150, 100, 3200.0) == 4800 && PawnIoHal.ComputeEstFreqMhz(100, 0, 2500.0) == 0, "CPPC/APERF 动态基准频率估算异常");
                     Assert(coord.AdjustFanSpeedStep(5).Success, "局内风扇 +500 RPM 调整失败");
                     Assert(coord.AdjustFanSpeedStep(-99).Success && coord.Config.GetActivePreset().ManualFanCpu100Rpm == HardwareConstants.FanMinNonZero100Rpm, "局内风扇降速下限钳位失败");
                     Assert(coord.ToggleMaxCoolFan().Success && coord.IsBoostActive && coord.Latest.TargetFanCpu100Rpm == 50, "一键强冷切换失败");
@@ -572,9 +576,18 @@ namespace AXION.Tests
             check.Reset(start);
             Assert(!check.ShouldReassert(start.AddSeconds(3),50,50,0,0), "起转期间不应重试");
             int retries=0;
+            bool firstRetryAvoidsMode = true;
+            bool secondRetryReassertsMode = false;
             for(int i=5;i<60;i++)
-                if(check.ShouldReassert(start.AddSeconds(i),50,50,2200,5050)) retries++;
+                if(check.ShouldReassert(start.AddSeconds(i),50,50,2200,5050))
+                {
+                    retries++;
+                    if (retries == 1) firstRetryAvoidsMode = !HardwareCoordinator.ShouldWriteModeForFan(false, true, check.Retries);
+                    if (retries == 2) secondRetryReassertsMode = HardwareCoordinator.ShouldWriteModeForFan(false, true, check.Retries);
+                }
             Assert(retries==2 && check.Mismatch, "偏低重发必须限制次数");
+            Assert(firstRetryAvoidsMode && secondRetryReassertsMode && HardwareCoordinator.ShouldWriteModeForFan(true, false, 0),
+                "风扇回读重试应仅在末次重试或退出自动模式时发送 GM1A");
             Assert(!check.ShouldReassert(start.AddSeconds(61),50,50,4920,4900) && !check.Mismatch, "恢复后应解除提示");
             for(int i=70;i<80;i++)
                 Assert(!check.ShouldReassert(start.AddSeconds(i),20,20,5000,5000), "不能尝试压低固件保护转速");

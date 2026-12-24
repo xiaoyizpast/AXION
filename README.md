@@ -1,6 +1,6 @@
 # AXION · 轴子
 
-**Windows 笔记本性能控制台** · `1.1.0-rc.2` 发布候选版 · Windows x64 · .NET Framework 4.8 · MIT
+**Windows 笔记本性能控制台** · `1.1.0-rc.3` 发布候选版 · Windows x64 · .NET Framework 4.8 · MIT
 
 AXION 把 CPU 与 GPU 温度、双风扇转速、性能档位和四区键盘灯光放在一个窗口里。日常使用可以让 BIOS 自动控扇，需要快速散热时再开启强冷。手动调速、风扇曲线和功耗调节放在高级模式中。
 

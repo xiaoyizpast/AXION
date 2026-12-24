@@ -220,7 +220,7 @@ namespace AXION.UI.Pages
             irRight.Children.Add(_irThreshSlider);
             irRight.Children.Add(_irThreshText);
             irRight.Children.Add(_irPl1Toggle);
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uEA18", "机身过热时降低 PL1", "超过阈值 (42–54°C) 时每 30s 阶梯降 5W", irRight));
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uEA18", "机身过热时降低 PL1", "可选舒适限额：超阈值 (42–54°C) 每 30s 临时降 5W（最多 -25W），关闭或降温后恢复，触发时会写入日志并提示", irRight));
 
             // 4. CleanCreek 30 秒双扇逆转除尘
             StackPanel cleanBox = new StackPanel();
@@ -314,9 +314,10 @@ namespace AXION.UI.Pages
             }
             string hint=!string.IsNullOrEmpty(s.LastErrorSummary) ? s.LastErrorSummary :
                 s.ThermalOverrideActive ? "高温保护" : _coord.IsBoostActive ? "强冷中，再次点击恢复" : "当前策略";
-            _feedback.Text=string.Format("{0}    ·    目标  {1} / {2}    ·    实测  {3} / {4} RPM",hint,
-                FormatRpm(s.TargetFanCpu100Rpm),FormatRpm(s.TargetFanGpu100Rpm),s.FanCpuRpm,s.FanGpuRpm);
-            _feedback.Foreground=string.IsNullOrEmpty(s.LastErrorSummary)?UiFactory.TextSecondary:UiFactory.AccentAmber;
+            string irHint=s.IrReductionW>0 ? string.Format("    ·    IR 临时限额 -{0}W", s.IrReductionW) : "";
+            _feedback.Text=string.Format("{0}    ·    目标  {1} / {2}    ·    实测  {3} / {4} RPM{5}",hint,
+                FormatRpm(s.TargetFanCpu100Rpm),FormatRpm(s.TargetFanGpu100Rpm),s.FanCpuRpm,s.FanGpuRpm,irHint);
+            _feedback.Foreground=(string.IsNullOrEmpty(s.LastErrorSummary) && s.IrReductionW==0)?UiFactory.TextSecondary:UiFactory.AccentAmber;
             _curveEditor.UpdateLivePoint(_editingGpuCurve ? s.GpuTempC : s.CpuTempC, _editingGpuCurve ? s.FanGpuRpm : s.FanCpuRpm);
 
             if (s.CleanCreekActive)

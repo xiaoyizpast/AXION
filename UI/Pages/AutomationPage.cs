@@ -58,7 +58,7 @@ namespace AXION.UI.Pages
             quickGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             quickGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            Border q1 = MakeQuickCard("\uE7FC", "游戏加速", "GPU 优先 + 最高刷新率 + 清理内存", "启动加速", new Thickness(0, 0, 6, 0),
+            Border q1 = MakeQuickCard("\uE7FC", "游戏加速", "应用下方游戏加速预设 + 最高刷新率 + 清理内存", "启动加速", new Thickness(0, 0, 6, 0),
                 delegate { _coord.QueueQuickAction("game_ready"); });
             Border q2 = MakeQuickCard("\uE708", "静音模式", "超静音续航 + 60Hz + 关键盘背光 + EcoQoS", "立即静音", new Thickness(3, 0, 3, 0),
                 delegate { _coord.QueueQuickAction("silent_library"); });

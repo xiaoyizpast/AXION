@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 using AXION.Models;
@@ -166,6 +167,7 @@ namespace AXION.Hardware
         private ulong _prevAperf;
         private DateTime _prevSampleUtc;
         private double _energyUnit = 0.0;
+        private double _baseClockMhz = 2500.0;
 
         public ChannelCircuitBreaker EcBreaker { get { return _ecBreaker; } }
         public ChannelCircuitBreaker MsrBreaker { get { return _msrBreaker; } }
@@ -177,6 +179,7 @@ namespace AXION.Hardware
         public bool SmuReady { get { return _smuMod != null; } }
         public string SmuVersionStr { get; private set; }
         public int SmuCodeNameId { get; private set; }
+        public int BaseClockMhz { get { return (int)Math.Round(_baseClockMhz); } }
 
         public PawnIoHal()
         {
@@ -186,6 +189,8 @@ namespace AXION.Hardware
         public void InitializeAll()
         {
             AppLogger.Info("PAWNIO", "已禁用裸 EC (0x62/0x66) 端口轮询，CPU 温度改由 AMD Zen 5 SMN + ACPI WMI 安全通道提供");
+
+            _baseClockMhz = QueryCpuBaseClockMhz();
 
             try
             {
@@ -197,7 +202,7 @@ namespace AXION.Hardware
                     _energyUnit = Math.Pow(0.5, esu);
                 }
                 _msrBreaker.RecordSuccess();
-                AppLogger.Info("PAWNIO", "AMDFamily17.bin 加载成功");
+                AppLogger.Info("PAWNIO", string.Format("AMDFamily17.bin 加载成功 (基准频率={0} MHz)", BaseClockMhz));
             }
             catch (Exception ex)
             {
@@ -294,6 +299,39 @@ namespace AXION.Hardware
             return false;
         }
 
+        public static double QueryCpuBaseClockMhz()
+        {
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT MaxClockSpeed FROM Win32_Processor"))
+                using (ManagementObjectCollection col = s.Get())
+                {
+                    foreach (ManagementObject mo in col)
+                    {
+                        using (mo)
+                        {
+                            if (mo["MaxClockSpeed"] != null)
+                            {
+                                double mhz = Convert.ToDouble(mo["MaxClockSpeed"]);
+                                if (mhz >= 800.0 && mhz <= 6000.0) return mhz;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return 2500.0;
+        }
+
+        public static int ComputeEstFreqMhz(ulong dA, ulong dM, double baseClockMhz)
+        {
+            if (dM == 0 || baseClockMhz < 800.0 || baseClockMhz > 6000.0) return 0;
+            double ratio = (double)dA / (double)dM;
+            int est = (int)Math.Round(ratio * baseClockMhz);
+            return (est >= 400 && est <= 6200) ? est : 0;
+        }
+
         // ─── AMD MSR：RAPL 功耗 + APERF/MPERF 频率 + CPPC 精准限频 ───
         public bool TrySampleCpuMsr(out CpuMsrSample sample)
         {
@@ -331,12 +369,8 @@ namespace AXION.Hardware
                             sample.PackageWatts = Math.Round((dE * _energyUnit) / dt, 1);
                             ulong dM = unchecked(mperf - _prevMperf);
                             ulong dA = unchecked(aperf - _prevAperf);
-                            if (dM > 0)
-                            {
-                                double ratio = (double)dA / (double)dM;
-                                int est = (int)Math.Round(ratio * 2500.0);
-                                if (est >= 400 && est <= 6200) sample.EstFreqMhz = est;
-                            }
+                            int est = ComputeEstFreqMhz(dA, dM, _baseClockMhz);
+                            if (est > 0) sample.EstFreqMhz = est;
                         }
                     }
                     _prevEnergyRaw = curE;
