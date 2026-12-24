@@ -25,7 +25,7 @@ namespace AXION.Hardware
 
     /// <summary>
     /// 原生 nvml.dll (Driver 621.01 / NVML v12) P/Invoke 封装。
-    /// 零子进程开销读取 RTX 5060 全量遥测，并通过实机验证的 nvmlDeviceGet/SetClockOffsets 实现官方安全区间超频。
+    /// 零子进程开销读取 NVIDIA 独显全量遥测，并通过 nvmlDeviceGet/SetClockOffsets 实现安全区间频率偏移。
     /// </summary>
     public class NvmlGpuClient : IDisposable
     {
@@ -203,7 +203,8 @@ namespace AXION.Hardware
                     if (rc1 == NVML_SUCCESS && rc2 == NVML_SUCCESS)
                     {
                         _breaker.RecordSuccess();
-                        AppLogger.Audit("NVML", string.Format("RTX 5060 频率偏移已生效: Core {0:+#;-#;0} MHz, Mem {1:+#;-#;0} MHz", safeCore, safeMem));
+                        AppLogger.Audit("NVML", string.Format("{0} 频率偏移已生效: Core {1:+#;-#;0} MHz, Mem {2:+#;-#;0} MHz",
+                            HardwareConstants.FormatShortGpuName(_gpuName), safeCore, safeMem));
                         return HardwareOpResult.Ok(string.Format("GPU 超频已应用: 核心 {0:+#;-#;0} MHz / 显存 {1:+#;-#;0} MHz", safeCore, safeMem));
                     }
 
@@ -211,7 +212,7 @@ namespace AXION.Hardware
                     if (rc1 == 4 || rc2 == 4)
                         return HardwareOpResult.Fail("修改 GPU 频率偏移需要管理员权限 (NVML_ERROR_NO_PERMISSION)", raw);
                     _breaker.RecordFailure(raw);
-                    return HardwareOpResult.Fail("设置 RTX 5060 频率偏移失败", raw);
+                    return HardwareOpResult.Fail("设置 " + HardwareConstants.FormatShortGpuName(_gpuName) + " 频率偏移失败", raw);
                 }
                 catch (Exception ex)
                 {
@@ -240,7 +241,7 @@ namespace AXION.Hardware
                         if (rc == NVML_SUCCESS)
                         {
                             _breaker.RecordSuccess();
-                            AppLogger.Audit("NVML", "已还原 RTX 5060 GPU 频率上限（无限制）");
+                            AppLogger.Audit("NVML", string.Format("已还原 {0} 频率上限（无限制）", HardwareConstants.FormatShortGpuName(_gpuName)));
                             return HardwareOpResult.Ok("已还原 GPU 频率上限（无限制）");
                         }
                     }
@@ -251,7 +252,7 @@ namespace AXION.Hardware
                         if (rc == NVML_SUCCESS)
                         {
                             _breaker.RecordSuccess();
-                            AppLogger.Audit("NVML", string.Format("RTX 5060 GPU 频率上限已锁至 {0} MHz", clamped));
+                            AppLogger.Audit("NVML", string.Format("{0} 频率上限已锁至 {1} MHz", HardwareConstants.FormatShortGpuName(_gpuName), clamped));
                             return HardwareOpResult.Ok(string.Format("GPU 频率上限已限制为 {0} MHz", clamped));
                         }
                     }

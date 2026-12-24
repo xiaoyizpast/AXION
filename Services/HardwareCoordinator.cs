@@ -561,7 +561,7 @@ namespace AXION.Services
 
         private void PopulateLiveHardwareTelemetry(TelemetrySnapshot snap)
         {
-            // 1. NVML RTX 5060
+            // 1. NVML NVIDIA 独显（动态识别型号与 TGP 上下限）
             NvmlGpuTelemetry nv;
             if (_nvml.TryReadTelemetry(out nv))
             {
@@ -578,6 +578,11 @@ namespace AXION.Services
                 snap.GpuPState = nv.PState;
                 snap.GpuCoreOffsetMhz = nv.CoreOffsetMhz;
                 snap.GpuMemOffsetMhz = nv.MemOffsetMhz;
+            }
+            else
+            {
+                snap.GpuAvailable = false;
+                snap.GpuName = "未检测到可用独显";
             }
 
             // 2. WMI hpqBIntM（按变更频率分级节流：风扇 2s、IR/功耗/GPU 策略 3s，写入操作后立即强制刷新，削减 >65% ACPI/EC 流量）
@@ -1017,7 +1022,12 @@ namespace AXION.Services
                 }
                 List<string> warnings = new List<string>();
                 string osdTitle = string.IsNullOrEmpty(osdTitleOverride) ? ("预设 · " + p.Name) : osdTitleOverride;
-                string osdSub = string.Format("PL1 {0}W / PL2 {1}W · GPU {2}", p.CpuPl1W, p.CpuPl2W, p.GpuPpab ? "115W 满血" : "80W 标准");
+                TelemetrySnapshot curSnap = Latest;
+                string gpuLimitLabel = HardwareConstants.ResolveGpuTgpSummary(
+                    p.GpuPpab,
+                    curSnap != null ? curSnap.GpuDefaultLimitW : 0,
+                    curSnap != null ? curSnap.GpuMaxLimitW : 0);
+                string osdSub = string.Format("PL1 {0}W / PL2 {1}W · GPU {2}", p.CpuPl1W, p.CpuPl2W, gpuLimitLabel);
 
                 if (sim)
                 {
@@ -1049,7 +1059,7 @@ namespace AXION.Services
                 HardwareOpResult r4 = _pawnIo.ApplyCppcLimitAllCores(targetMin, targetMax, targetEpp);
                 if (!r4.Success) warnings.Add("CPPC 限频: " + r4.UserMessage);
 
-                // 步骤 5：RTX 5060 NVML 频率偏移 + 可选 GPU 锁频
+                // 步骤 5：NVIDIA 独显 NVML 频率偏移 + 可选 GPU 锁频
                 if (_nvml.IsAvailable)
                 {
                     HardwareOpResult r5 = _nvml.SetClockOffsets(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz);

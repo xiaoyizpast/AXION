@@ -27,7 +27,7 @@ namespace AXION.Tests
             RunTest(results, "1. SafetyGuard 功耗墙边界与 0xFF 哨兵防护", TestPowerLimitBounds);
             RunTest(results, "2. SafetyGuard 风扇 100-RPM 负值/低速反弹/5400 上限钳位", TestFanBounds);
             RunTest(results, "3. SafetyGuard 9955HX CPPC 边界与线性频率估算", TestCppcBounds);
-            RunTest(results, "4. SafetyGuard RTX 5060 超频边界与官方枚举校验", TestGpuAndMuxBounds);
+            RunTest(results, "4. SafetyGuard GPU 偏移边界与机型适配校验", TestGpuAndMuxBounds);
             RunTest(results, "5. SafetyGuard 9955HX CO 负压编码与双 CCD 分核位域", TestCoEncoding);
             RunTest(results, "6. SafetyGuard CleanCreek 5 项安全前置守卫", TestCleanCreekPreconditions);
             RunTest(results, "7. ChannelCircuitBreaker 连续 3 次失败防风暴熔断与恢复", TestCircuitBreaker);
@@ -133,8 +133,15 @@ namespace AXION.Tests
         {
             int c, m; string w;
             SafetyGuard.ValidateGpuOffsets(800, 3000, out c, out m, out w);
-            Assert(c == HardwareConstants.GpuCoreOcMaxMhz, "RTX 5060 核心偏移必须硬钳 +200 MHz");
-            Assert(m == HardwareConstants.GpuMemOcMaxMhz, "RTX 5060 显存偏移必须硬钳 +400 MHz");
+            Assert(c == HardwareConstants.GpuCoreOcMaxMhz, "GPU 核心偏移必须硬钳 +200 MHz");
+            Assert(m == HardwareConstants.GpuMemOcMaxMhz, "GPU 显存偏移必须硬钳 +400 MHz");
+            Assert(HardwareConstants.FormatShortGpuName("NVIDIA GeForce RTX 5060 Laptop GPU") == "RTX 5060 Laptop", "RTX 5060 简称格式化失败");
+            Assert(HardwareConstants.FormatShortGpuName("NVIDIA GeForce RTX 5070 Laptop GPU") == "RTX 5070 Laptop", "RTX 5070 简称格式化失败");
+            Assert(HardwareConstants.FormatShortGpuName("NVIDIA GeForce RTX 5070 Ti Laptop GPU") == "RTX 5070 Ti Laptop", "RTX 5070 Ti 简称格式化失败");
+            Assert(HardwareConstants.FormatShortGpuName("") == "未检测独显", "空 GPU 名称回退失败");
+            Assert(HardwareConstants.ResolveGpuTgpSummary(true, 100, 140) == "140W 动态增强"
+                && HardwareConstants.ResolveGpuTgpSummary(false, 80, 115) == "80W 标准"
+                && HardwareConstants.ResolveGpuTgpSummary(true, 0, 0) == "动态增强 TGP", "GPU TGP 动态摘要格式异常");
 
             string err;
             Assert(SafetyGuard.ValidateGraphicsModeTarget(GraphicsMode.Hybrid, out err), "应允许 Hybrid(0)");

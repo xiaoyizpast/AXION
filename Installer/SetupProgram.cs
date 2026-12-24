@@ -19,7 +19,7 @@ namespace AXIONSetup
     internal static class SetupProgram
     {
         public const string AppName = "AXION";
-        public const string AppVersion = "1.1.0-rc.3";
+        public const string AppVersion = "1.1.0";
         public const string Publisher = "xiaoyizpast (Open Source)";
         public const string RepoUrl = "https://github.com/xiaoyizpast/AXION";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AXION";
@@ -306,7 +306,7 @@ namespace AXIONSetup
             titles.Children.Add(new TextBlock { Text = "AXION 安装向导", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
             titles.Children.Add(new TextBlock
             {
-                Text = "v" + SetupProgram.AppVersion + " · 当前适配 HP OMEN 16   /   8F06   ·   9955HX + RTX 5060",
+                Text = "v" + SetupProgram.AppVersion + " · 适配 HP OMEN 16 (8F06) · RTX 50 系列独显",
                 FontSize = 11.5, Foreground = Freeze(0xA8, 0xA8, 0xA8), Margin = new Thickness(0, 2, 0, 0)
             });
             hdr.Children.Add(titles);

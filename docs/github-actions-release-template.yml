@@ -21,14 +21,14 @@ jobs:
       - name: Prepare draft
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0-rc.3
-          name: AXION 1.1.0-rc.3
+          tag_name: v1.1.0
+          name: AXION 1.1.0
           draft: true
-          prerelease: true
+          prerelease: false
           body: |
             仅适用于主板标识 8F06。实机操作前请阅读包内的风险说明与使用指南。
             发布候选版保留本机故障审计，Win 键锁默认关闭，温控守护随实机会话运行。
           files: |
-            dist/AXION-Setup-v1.1.0-rc.3-x64.exe
-            dist/AXION-v1.1.0-rc.3-Portable-x64.zip
+            dist/AXION-Setup-v1.1.0-x64.exe
+            dist/AXION-v1.1.0-Portable-x64.zip
             dist/SHA256SUMS.txt

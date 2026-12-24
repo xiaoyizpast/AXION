@@ -432,6 +432,7 @@ namespace AXION.UI.Pages
         {
             readonly bool _gpu;
             readonly TemperatureTrace _trace;
+            readonly TextBlock _model;
             readonly TextBlock _temperature=G.Label("—",56,null,true);
             readonly TextBlock _unit=G.Label("°C",23,null,true);
             readonly TextBlock[] _values=new TextBlock[4];
@@ -446,7 +447,8 @@ namespace AXION.UI.Pages
                 var chip=G.Label(gpu?"GPU":"CPU",20,null,true);
                 chip.Margin=new Thickness(11,0,15,0);title.Children.Add(chip);
                 title.Children.Add(new Border { Height=16,Width=1,Margin=new Thickness(0,0,14,0),Background=UiFactory.BorderBright });
-                title.Children.Add(G.Label(gpu?HardwareConstants.GpuDisplayName:HardwareConstants.CpuModelHint,14.5,UiFactory.TextSecondary));G.Put(this,title);
+                _model=G.Label(gpu?HardwareConstants.GpuDisplayName:HardwareConstants.CpuModelHint,14.5,UiFactory.TextSecondary);
+                title.Children.Add(_model);G.Put(this,title);
                 var mid=G.Columns(-1,0);
                 var reading=G.Row();
                 _temperature.FontFamily=G.Numbers;_unit.Margin=new Thickness(5,0,22,0);
@@ -478,6 +480,7 @@ namespace AXION.UI.Pages
             public void Update(TelemetrySnapshot s,double[] points)
             {
                 bool shown=!_gpu||s.GpuAvailable;
+                if (_gpu) _model.Text=s.GpuAvailable?HardwareConstants.FormatShortGpuName(s.GpuName):"核显 / 独显休眠";
                 int temp=_gpu?s.GpuTempC:s.CpuTempC;
                 string text=shown && temp>0 ? temp.ToString() : "—";
                 if (_temperature.Text!=text && IsVisible && Motion.Enabled)

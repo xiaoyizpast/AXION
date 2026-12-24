@@ -12,7 +12,7 @@
 清理原版 OGH 时，**请务必保留以下底层驱动与系统服务，切勿删除**：
 1. **`PawnIO` 驱动**：AXION 读取 9955HX SMN 温度、写入 AMD CPPC (`MSR 0xC00102B3`) 与 SMU Curve Optimizer 降压所必需的签名内核驱动。
 2. **`WmiAcpi` / HP BIOS WMI ACPI 设备**：系统自带的 ACPI WMI 桥接驱动（`hpqBIntM` / `hpqBEvnt` 通道底层基础，不依赖 OGH 应用本身）。
-3. **NVIDIA 显卡驱动 (`nvml.dll`)**：RTX 5060 实时遥测、频率偏移与锁频必需。
+3. **NVIDIA 显卡驱动 (`nvml.dll`)**：NVIDIA 独立显卡（如 RTX 5060 / 5070 Laptop）实时遥测、频率偏移与锁频必需。
 4. **`HPAppHelperCap` / `HPSysInfoCap` / `HPDiagsCap`**：HP 系统诊断与硬件支持服务，保留即可，不会与本控制台冲突。
 
 ---

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$version = '1.1.0-rc.3'
+$version = '1.1.0'
 $setup = Join-Path $dist "AXION-Setup-v$version-x64.exe"
 $zip = Join-Path $dist "AXION-v$version-Portable-x64.zip"
 $exe = Join-Path $root 'AXION.exe'

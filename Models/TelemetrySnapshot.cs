@@ -31,7 +31,7 @@ namespace AXION.Models
         public int CppcMinPerf { get; set; }
         public int CppcEpp { get; set; }
 
-        // GPU (RTX 5060 Laptop GPU)
+        // GPU (NVIDIA Laptop GPU via NVML)
         public string GpuName { get; set; }
         public bool GpuAvailable { get; set; }
         public int GpuTempC { get; set; }

@@ -408,7 +408,7 @@ namespace AXION.Models
                 {
                     Id = "gpu_priority",
                     Name = "GPU 优先",
-                    Subtitle = "3A 游戏甜点 · CPU 45W 控温 + GPU 满血 115W",
+                    Subtitle = "3A 游戏甜点 · CPU 45W 控温 + GPU 满血 TGP",
                     AccentHex = "#A78BFA",
                     ThermalModeByte = (byte)ThermalMode.Performance_L7,
                     CpuPl1W = 45,
@@ -433,7 +433,7 @@ namespace AXION.Models
                 {
                     Id = "unleashed",
                     Name = "满血大师",
-                    Subtitle = "L8 大师 · 105W + 102W TPP + 115W TGP",
+                    Subtitle = "L8 大师 · 105W + 102W TPP + GPU 满血 TGP",
                     AccentHex = "#F43F5E",
                     ThermalModeByte = (byte)ThermalMode.Unleashed_L8,
                     CpuPl1W = 105,

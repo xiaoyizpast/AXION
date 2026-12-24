@@ -48,7 +48,7 @@ namespace AXION.UI.Pages
             StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // ─── Section 1: GPU 控制 ────────────────────────────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE7F4", "RTX 5060 GPU 与显示控制"));
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE7F4", "独立显卡 (NVML) 与显示控制"));
 
             _gpuLiveText = new TextBlock { Text = "读取 NVML 遥测中...", FontSize = 12, Foreground = UiFactory.TextSecondary, TextWrapping = TextWrapping.Wrap };
             root.Children.Add(UiFactory.CreateCard(_gpuLiveText, new Thickness(0, 0, 0, 10), new Thickness(16, 11, 16, 11)));
@@ -57,8 +57,8 @@ namespace AXION.UI.Pages
             Grid r1 = MakeTwoCol();
             _ctgpToggle = UiFactory.CreateToggle("", p.GpuCtgp);
             _ppabToggle = UiFactory.CreateToggle("", p.GpuPpab);
-            Border bCtgp = UiFactory.CreateSettingRowCard("\uE945", "CTGP 功耗解锁 (+20W)", "需 L7 / L8 模式生效", _ctgpToggle, new Thickness(0, 0, 6, 10));
-            Border bPpab = UiFactory.CreateSettingRowCard("\uEC4A", "PPAB / Dynamic Boost (+15W)", "TGP 上限 115 W", _ppabToggle, new Thickness(6, 0, 0, 10));
+            Border bCtgp = UiFactory.CreateSettingRowCard("\uE945", "CTGP 功耗解锁 (+20W)", "需 L7 / L8 模式生效（以实测 NVML 上限为准）", _ctgpToggle, new Thickness(0, 0, 6, 10));
+            Border bPpab = UiFactory.CreateSettingRowCard("\uEC4A", "PPAB / Dynamic Boost (+15W)", "按当前机型 NVML 实测上限动态释放", _ppabToggle, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(bCtgp, 0); Grid.SetColumn(bPpab, 1);
             r1.Children.Add(bCtgp); r1.Children.Add(bPpab);
             root.Children.Add(r1);
@@ -258,9 +258,11 @@ namespace AXION.UI.Pages
         public void UpdateTelemetry(TelemetrySnapshot s)
         {
             if (s == null) return;
+            string tgpRange = (s.GpuDefaultLimitW > 0 || s.GpuMaxLimitW > 0)
+                ? string.Format("（默认 {0}W / 上限 {1}W）", s.GpuDefaultLimitW, s.GpuMaxLimitW) : "";
             _gpuLiveText.Text = s.GpuAvailable
-                ? string.Format("{0}  ·  {1}°C  ·  {2:F1}W / 上限 {3}W  ·  核心 {4} MHz ({5:+#;-#;0})  ·  显存 {6} MHz ({7:+#;-#;0})",
-                    s.GpuName, s.GpuTempC, s.GpuPowerWatts, s.GpuEnforcedLimitW, s.GpuCoreClockMhz, s.GpuCoreOffsetMhz, s.GpuMemClockMhz, s.GpuMemOffsetMhz)
+                ? string.Format("{0}  ·  {1}°C  ·  {2:F1}W / 当前上限 {3}W{4}  ·  核心 {5} MHz ({6:+#;-#;0})  ·  显存 {7} MHz ({8:+#;-#;0})",
+                    s.GpuName, s.GpuTempC, s.GpuPowerWatts, s.GpuEnforcedLimitW, tgpRange, s.GpuCoreClockMhz, s.GpuCoreOffsetMhz, s.GpuMemClockMhz, s.GpuMemOffsetMhz)
                 : "独显休眠或纯核显模式";
             _muxLiveText.Text = "当前：" + HardwareConstants.GetGraphicsModeDisplayName(s.CurrentGraphicsMode) + " · 切换需重启生效";
             _batHealthText.Text = string.Format("BIOS 设置：{0}   |   EC 0x51.1 (EBHM) = {1}",

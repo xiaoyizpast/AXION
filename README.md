@@ -1,6 +1,6 @@
 # AXION · 轴子
 
-**Windows 笔记本性能控制台** · `1.1.0-rc.3` 发布候选版 · Windows x64 · .NET Framework 4.8 · MIT
+**Windows 笔记本性能控制台** · `1.1.0` 正式版 · Windows x64 · .NET Framework 4.8 · MIT
 
 AXION 把 CPU 与 GPU 温度、双风扇转速、性能档位和四区键盘灯光放在一个窗口里。日常使用可以让 BIOS 自动控扇，需要快速散热时再开启强冷。手动调速、风扇曲线和功耗调节放在高级模式中。
 
@@ -22,7 +22,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 | 检查项 | 当前支持范围 |
 | --- | --- |
 | 主板与固件 | `Product` 为 `8F06`。实测 BIOS 为 `F.04`，其他版本尚未逐一验证 |
-| 参考硬件 | AMD Ryzen 9 9955HX 和 NVIDIA GeForce RTX 5060 Laptop GPU |
+| 参考硬件 | AMD Ryzen 9 9955HX + NVIDIA GeForce RTX 5060 Laptop（已实机验证）；同 `8F06` 主板的其他显卡版本（如 RTX 5070 Laptop 等）通过 NVML 动态识别型号与 TGP 上下限，纯核显模式自动跳过独显控制 |
 | 系统 | Windows x64，需 .NET Framework 4.8。实机模式需要管理员权限 |
 | 风扇和灯光 | 使用 HP BIOS WMI。四区灯效支持 Dojo 和 Basic 通道 |
 | CPU 传感器 | 当前仍使用 [PawnIO](https://pawnio.eu/) 读取处理器温度、封装功耗和频率相关数据。部分高级调校同样依赖它 |
@@ -39,7 +39,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 | 安装到系统 | 使用安装版，默认安装到 `Program Files\AXION`。如果只想预览界面，请使用便携版模拟入口 |
 | 停止控制 | 先选「自动」，确认转速与温度正常，再从托盘菜单退出。默认点击窗口关闭按钮会保留后台监控 |
 
-从 GitHub 下载的源码压缩包需要先[本地构建](#构建与验证)。本候选版的应用和安装器尚未签名。只运行来源可信的文件，不要为安装或运行 AXION 关闭 Windows 安全功能。
+从 GitHub 下载的源码压缩包需要先[本地构建](#构建与验证)。当前版本的应用和安装器尚未签名。只运行来源可信的文件，不要为安装或运行 AXION 关闭 Windows 安全功能。
 
 ## 普通模式与高级模式
 

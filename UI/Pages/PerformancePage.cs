@@ -62,8 +62,8 @@ namespace AXION.UI.Pages
             // 底层模式行
             StackPanel modeRight = new StackPanel { Orientation = Orientation.Horizontal };
             _modeCombo = new ComboBox { Width = 240, Margin = new Thickness(0, 0, 8, 0) };
-            _modeCombo.Items.Add(new ComboBoxItem { Content = "L2 平衡 (0x30 · 锁 80W TGP)", Tag = (byte)ThermalMode.Balanced_L2 });
-            _modeCombo.Items.Add(new ComboBoxItem { Content = "L7 狂暴 (0x31 · 115W TGP)", Tag = (byte)ThermalMode.Performance_L7 });
+            _modeCombo.Items.Add(new ComboBoxItem { Content = "L2 平衡 (0x30 · 固件默认 TGP)", Tag = (byte)ThermalMode.Balanced_L2 });
+            _modeCombo.Items.Add(new ComboBoxItem { Content = "L7 狂暴 (0x31 · 动态增强 TGP)", Tag = (byte)ThermalMode.Performance_L7 });
             _modeCombo.Items.Add(new ComboBoxItem { Content = "L8 大师 (0x04 · 105W + 102W TPP)", Tag = (byte)ThermalMode.Unleashed_L8 });
             SelectMode(p.ThermalModeByte);
             modeRight.Children.Add(_modeCombo);

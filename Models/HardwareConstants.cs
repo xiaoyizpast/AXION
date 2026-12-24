@@ -89,11 +89,11 @@ namespace AXION.Models
     public static class HardwareConstants
     {
         public const string DeviceLabel = "OMEN 16";
-        public const string GpuDisplayName = "RTX 5060 Laptop";
+        public const string GpuDisplayName = "NVIDIA 独显";
         public const string ExpectedBoardId = "8F06";
         public const string PlatformCodename = "Khalilah_FR_N22RX4X6";
         public const string CpuModelHint = "AMD Ryzen 9 9955HX";
-        public const string GpuModelHint = "NVIDIA GeForce RTX 5060 Laptop GPU";
+        public const string GpuModelHint = "NVIDIA GeForce Laptop GPU";
 
         // PawnIO 驱动路径（本机已验证签名驱动）
         public const string PawnDllPath = @"C:\Program Files\PawnIO\PawnIOLib.dll";
@@ -161,13 +161,33 @@ namespace AXION.Models
         public const int CleanCreekMaxGpuTempC = 80;
         public const int CleanCreekMaxIrTempC = 45;
 
-        // RTX 5060 官方安全超频边界 (GPU_Khalilah_FR_N22RX4X6.json)
+        // 8F06 系列（RTX 5060 / 5070 等）安全超频边界与默认模拟/回退 TGP (实机优先使用 NVML 读回值)
         public const int GpuCoreOcMinMhz = -200;
         public const int GpuCoreOcMaxMhz = 200;
         public const int GpuMemOcMinMhz = -200;
         public const int GpuMemOcMaxMhz = 400;
         public const int GpuBaseTgpW = 80;
         public const int GpuMaxTgpW = 115;
+
+        public static string FormatShortGpuName(string fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName)) return "未检测独显";
+            string s = fullName.Trim();
+            if (s.StartsWith("NVIDIA GeForce ", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring("NVIDIA GeForce ".Length);
+            else if (s.StartsWith("NVIDIA ", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring("NVIDIA ".Length);
+            if (s.EndsWith(" GPU", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring(0, s.Length - " GPU".Length);
+            return s.Trim();
+        }
+
+        public static string ResolveGpuTgpSummary(bool ppab, int defaultLimitW, int maxLimitW)
+        {
+            if (ppab)
+                return maxLimitW > 0 ? (maxLimitW + "W 动态增强") : "动态增强 TGP";
+            return defaultLimitW > 0 ? (defaultLimitW + "W 标准") : "标准 TGP";
+        }
 
         // 官方三档迟滞风扇表 (直取 Khalilah_FR_N22RX4X6.json)
         public static HysteresisCurveTable CreateOfficialDefaultCurve()
