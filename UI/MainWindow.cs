@@ -164,7 +164,7 @@ namespace AXION.UI
             if (_coord.Advanced) _autoPage = new AutomationPage(_coord, ShowToastThreadSafe);
             _lightPage = new LightingToolsPage(_coord, ShowToastThreadSafe);
             if (_coord.Advanced) _toolsPage = new ToolboxPage(_coord, ShowToastThreadSafe);
-            _diagPage = new DiagnosticsPage(_coord, ShowToastThreadSafe, RequestElevateRestart, RequestAccessRestart);
+            _diagPage = new DiagnosticsPage(_coord, ShowToastThreadSafe, RequestElevateRestart, RequestAccessRestart, _exitApplication);
 
             _rail.RowDefinitions.Add(new RowDefinition { Height=new GridLength(96) });
             _rail.RowDefinitions.Add(new RowDefinition());

@@ -207,6 +207,9 @@ namespace AXION.Services
         private int _lastSentFanCpu100 = -1;
         private int _lastSentFanGpu100 = -1;
         private int _fanKeepaliveTick = 0;
+        private DateTime _lastModeWriteUtc = DateTime.MinValue;
+        private bool _forceModeReassert = false;
+        internal const double ModeLeaseRefreshSeconds = 90.0;
 
         public event Action<TelemetrySnapshot> TelemetryUpdated;
         public event Action<string, AlertSeverity> NotificationRaised;
@@ -772,15 +775,18 @@ namespace AXION.Services
             bool needKeepalive = (!eval.ShouldUseBiosAuto && _fanKeepaliveTick >= 25);
 
             DateTime now = DateTime.UtcNow;
+            bool modeLeaseExpiring = ShouldRefreshModeLease(eval.ShouldUseBiosAuto, _lastFamcAuto, _lastModeWriteUtc, now);
             bool readjust = !IsSimulationMode && !changed && !eval.ShouldUseBiosAuto &&
                 _readback.ShouldReassert(now, eval.TargetCpu100Rpm, eval.TargetGpu100Rpm, _freshCpu, _freshGpu);
-            if (changed || readjust || needKeepalive || !string.IsNullOrEmpty(_fanError) || _lastFamcAuto != eval.ShouldUseBiosAuto)
+            if (changed || readjust || needKeepalive || modeLeaseExpiring || _forceModeReassert || !string.IsNullOrEmpty(_fanError) || _lastFamcAuto != eval.ShouldUseBiosAuto)
             {
-                HardwareOpResult result = SendFanTargets(eval, active, readjust);
+                bool forceMode = _forceModeReassert || modeLeaseExpiring;
+                HardwareOpResult result = SendFanTargets(eval, active, readjust, forceMode, modeLeaseExpiring);
                 if (result.Success)
                 {
-                    if (changed || eval.ShouldUseBiosAuto) _readback.Reset(now);
+                    if (changed || _forceModeReassert || eval.ShouldUseBiosAuto) _readback.Reset(now);
                     _fanKeepaliveTick = 0;
+                    _forceModeReassert = false;
                     _lastSentFanCpu100 = eval.TargetCpu100Rpm;
                     _lastSentFanGpu100 = eval.TargetGpu100Rpm;
                     _lastFamcAuto = eval.ShouldUseBiosAuto;
@@ -845,37 +851,52 @@ namespace AXION.Services
             return _wmi.SetPowerLimits(target,p.CpuPl2W,p.TppW,p.ThermalModeByte != (byte)ThermalMode.Balanced_L2);
         }
 
-        internal static bool ShouldWriteModeForFan(bool lastFamcAuto, bool readjust, int retryCount)
+        internal static bool ShouldRefreshModeLease(bool shouldUseBiosAuto, bool lastFamcAuto, DateTime lastModeWriteUtc, DateTime nowUtc)
         {
-            // Leave BIOS auto mode via GM1A, or re-assert GM1A only on the final readback retry
-            // so ordinary RPM dips do not spam GM1A and disturb EC power limits.
-            return lastFamcAuto || (readjust && retryCount >= 2);
+            if (shouldUseBiosAuto || lastFamcAuto) return false;
+            return lastModeWriteUtc == DateTime.MinValue || (nowUtc - lastModeWriteUtc).TotalSeconds >= ModeLeaseRefreshSeconds;
         }
 
-        private HardwareOpResult SendFanTargets(FanEvaluationResult eval,PresetProfile profile, bool readjust)
+        internal static bool ShouldWriteModeForFan(bool lastFamcAuto, bool readjust, int retryCount, bool forceModeRefresh = false)
+        {
+            // Leave BIOS auto mode via GM1A, renew before the 8F06 EC's ~120s failsafe expires,
+            // force on immediate boost entry, or re-assert on the final readback retry.
+            return lastFamcAuto || forceModeRefresh || (readjust && retryCount >= 2);
+        }
+
+        private HardwareOpResult SendFanTargets(FanEvaluationResult eval, PresetProfile profile, bool readjust, bool forceModeRefresh, bool isLeaseRenewal)
         {
             if (IsSimulationMode)
             {
                 _simFanCpu100=eval.TargetCpu100Rpm; _simFanGpu100=eval.TargetGpu100Rpm;
+                if (ShouldWriteModeForFan(_lastFamcAuto, readjust, _readback.Retries, forceModeRefresh))
+                    _lastModeWriteUtc = DateTime.UtcNow;
                 return HardwareOpResult.Ok("模拟风扇策略",true);
             }
             if (eval.ShouldUseBiosAuto) return ReleaseFan();
             if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，已拒绝软件定速");
             _guard.Arm();
-            bool needModeWrite = ShouldWriteModeForFan(_lastFamcAuto, readjust, _readback.Retries);
-            bool wasManualRetryMode = needModeWrite && !_lastFamcAuto && readjust;
+            bool needModeWrite = ShouldWriteModeForFan(_lastFamcAuto, readjust, _readback.Retries, forceModeRefresh);
+            bool reassertedWhileManual = needModeWrite && !_lastFamcAuto;
             HardwareOpResult mode = null;
             if (needModeWrite)
             {
-                if (wasManualRetryMode)
+                if (reassertedWhileManual && readjust && !forceModeRefresh)
                     AppLogger.Audit("FAN", string.Format("风扇连续偏离目标（第 {0} 次重试），重申 GM1A 接管并同步功耗策略", _readback.Retries));
+                else if (isLeaseRenewal)
+                    AppLogger.Info("FAN", "主动续期 GM1A (FAMC=0) 以防 8F06 固件 120s 看门狗收回控扇");
                 mode=_wmi.SetThermalMode((ThermalMode)profile.ThermalModeByte,false);
-                if (mode.Success) { _lastAppliedHpcmByte=profile.ThermalModeByte; _lastFamcAuto=false; }
+                if (mode.Success)
+                {
+                    _lastAppliedHpcmByte=profile.ThermalModeByte;
+                    _lastFamcAuto=false;
+                    _lastModeWriteUtc=DateTime.UtcNow;
+                }
                 else if (!eval.ThermalOverrideActive) return mode;
             }
             HardwareOpResult keep=_wmi.SetMaxFanOrKeepalive(false);
             HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(eval.TargetCpu100Rpm,eval.TargetGpu100Rpm);
-            if (wasManualRetryMode && mode != null && mode.Success && Advanced)
+            if (reassertedWhileManual && mode != null && mode.Success && Advanced)
             {
                 // GM1A may reset firmware NPCF limits on 8F06; restore active power policy after re-assert.
                 Thread.Sleep(300);
@@ -901,6 +922,7 @@ namespace AXION.Services
             if (speed.Success && keep.Success)
             {
                 _lastFamcAuto=true;
+                _lastModeWriteUtc=DateTime.MinValue;
                 if (_guard!=null) _guard.Released();
             }
             return speed.Success ? keep : speed;
@@ -994,6 +1016,7 @@ namespace AXION.Services
                     if (!r1.Success) return HardwareOpResult.Fail("未切换预设，模式写入失败。" + r1.UserMessage);
                     _lastAppliedHpcmByte = (byte)tm;
                     _lastFamcAuto = famcAuto;
+                    _lastModeWriteUtc = famcAuto ? DateTime.MinValue : DateTime.UtcNow;
                 }
                 _boost = false;
                 _fanRevision++;
@@ -1153,6 +1176,7 @@ namespace AXION.Services
                 }
                 _lastAppliedHpcmByte = (byte)mode;
                 _lastFamcAuto = famcAuto;
+                _lastModeWriteUtc = famcAuto ? DateTime.MinValue : DateTime.UtcNow;
                 Thread.Sleep(300);
                 var gpu = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
                 bool applyTpp = mode == ThermalMode.Performance_L7 || mode == ThermalMode.Unleashed_L8;
@@ -1462,12 +1486,14 @@ namespace AXION.Services
             {
                 if (_disposed || _cleanCreek.IsActive) return HardwareOpResult.Fail("当前不能切换强冷");
                 _boost = !_boost;
+                _forceModeReassert = _boost;
                 _fanRevision++;
                 _forceWmiRefresh = true;
                 PollCore(true);
                 if (!string.IsNullOrEmpty(_fanError))
                 {
                     _boost = !_boost;
+                    _forceModeReassert = false;
                     _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
                     return HardwareOpResult.Fail(_fanError);
                 }

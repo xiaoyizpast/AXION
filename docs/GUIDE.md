@@ -1,4 +1,4 @@
-# AXION · 轴子 · 1.1.0
+# AXION · 轴子 · 1.1.1
 
 AXION 是面向 Windows x64 的 WPF 应用，使用 .NET Framework 4.8。主题、免责协议和新图标已嵌入应用，包含 16 至 256 像素的 10 档图标。
 
@@ -69,4 +69,4 @@ Get-Content .\selftest_report.txt -Encoding UTF8
 Start-Process .\AXION.exe -ArgumentList '--capture-preview previews' -Wait
 ```
 
-自检覆盖 26 组安全与功能逻辑，另有普通模式 3 页、高级模式 8 页、3 个浮层和双确认弹窗的渲染检查。模拟验证无法确认实际硬件响应。构建安装包和便携包后运行 verify-release.ps1 可复核版本、校验和、安装器资源和便携包文件。
+自检覆盖 27 组安全与功能逻辑，另有普通模式 3 页、高级模式 8 页、3 个浮层和双确认弹窗的渲染检查。模拟验证无法确认实际硬件响应。构建安装包和便携包后运行 verify-release.ps1 可复核版本、校验和、安装器资源和便携包文件。

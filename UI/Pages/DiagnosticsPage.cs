@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -20,18 +21,26 @@ namespace AXION.UI.Pages
         private readonly HardwareCoordinator _coord;
         private readonly Action<string, AlertSeverity> _toast;
         private readonly Action _requestElevateRestart;
+        private readonly Action _requestExit;
 
         private readonly CheckBox _simToggle;
         private readonly CheckBox _closeToTrayToggle;
         private readonly WrapPanel _healthPanel;
         private readonly TextBox _logBox;
         private readonly TextBlock _guardState;
+        private readonly TextBlock _updateState;
+        private readonly Button _checkUpdateBtn;
+        private readonly Button _installUpdateBtn;
+        private readonly Button _openReleaseBtn;
+        private UpdateCheckResult _latestUpdate;
+        private bool _updateBusy;
 
-        public DiagnosticsPage(HardwareCoordinator coord, Action<string, AlertSeverity> toast, Action requestElevateRestart, Action changeAccess)
+        public DiagnosticsPage(HardwareCoordinator coord, Action<string, AlertSeverity> toast, Action requestElevateRestart, Action changeAccess, Action requestExit = null)
         {
             _coord = coord;
             _toast = toast;
             _requestElevateRestart = requestElevateRestart;
+            _requestExit = requestExit;
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
@@ -143,6 +152,23 @@ namespace AXION.UI.Pages
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE8A7", "关闭窗口最小化到托盘",
                 "关闭窗口后继续在后台运行，可从托盘菜单完全退出", _closeToTrayToggle));
 
+            // ─── 软件版本与在线更新（普通/高级模式均可用） ───────────────────
+            string curVer = UpdateService.GetCurrentVersion();
+            StackPanel updateBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _updateState = new TextBlock { Text = "当前 v" + curVer, FontSize = 12.5, Foreground = UiFactory.TextSecondary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            _checkUpdateBtn = UiFactory.CreateSecondaryButton("检查更新", OnCheckUpdate);
+            _checkUpdateBtn.Margin = new Thickness(0, 0, 8, 0);
+            _installUpdateBtn = UiFactory.CreateSecondaryButton("下载并更新", OnDownloadAndInstallUpdate);
+            _installUpdateBtn.Margin = new Thickness(0, 0, 8, 0);
+            _installUpdateBtn.Visibility = Visibility.Collapsed;
+            _openReleaseBtn = UiFactory.CreateSecondaryButton("打开页面", OnOpenReleasePage);
+            updateBtns.Children.Add(_updateState);
+            updateBtns.Children.Add(_checkUpdateBtn);
+            updateBtns.Children.Add(_installUpdateBtn);
+            updateBtns.Children.Add(_openReleaseBtn);
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uE895", "软件更新 (GitHub Releases)",
+                "自动检查 xiaoyizpast/AXION 最新正式版，下载前强制校验 SHA-256；安装版更新前会先安全退出交还控扇", updateBtns));
+
             if (!coord.Advanced) { Content=root; return; }
             StackPanel toolBtns = new StackPanel { Orientation = Orientation.Horizontal };
             Button bTask = UiFactory.CreateSecondaryButton("开机免 UAC 计划任务", OnToggleAutoStart);
@@ -218,6 +244,128 @@ namespace AXION.UI.Pages
             _guardState.Text = _coord.GuardStatus;
             _guardState.Foreground = _coord.IsSimulationMode ? UiFactory.TextMuted :
                 (_coord.GuardHealthy ? UiFactory.AccentEmerald : UiFactory.AccentAmber);
+        }
+
+        private void OnCheckUpdate(object sender, RoutedEventArgs e)
+        {
+            if (_updateBusy || _coord.Isolated) return;
+            _updateBusy = true;
+            _checkUpdateBtn.IsEnabled = false;
+            _installUpdateBtn.Visibility = Visibility.Collapsed;
+            _updateState.Text = "正在检查...";
+            _updateState.Foreground = UiFactory.TextSecondary;
+            string cur = UpdateService.GetCurrentVersion();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                UpdateCheckResult res = UpdateService.CheckForUpdate(cur);
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _updateBusy = false;
+                    _checkUpdateBtn.IsEnabled = true;
+                    _latestUpdate = res;
+                    if (!res.Success)
+                    {
+                        _updateState.Text = "检查失败";
+                        _updateState.Foreground = UiFactory.AccentAmber;
+                        if (_toast != null) _toast(res.ErrorMessage, AlertSeverity.Warning);
+                        return;
+                    }
+                    if (!res.HasUpdate)
+                    {
+                        _updateState.Text = "已是最新 v" + res.CurrentVersion;
+                        _updateState.Foreground = UiFactory.AccentEmerald;
+                        if (_toast != null) _toast("当前已是最新正式版 (v" + res.CurrentVersion + ")", AlertSeverity.Success);
+                        return;
+                    }
+                    _updateState.Text = "发现新版本 v" + res.LatestVersion;
+                    _updateState.Foreground = UiFactory.AccentBlue;
+                    _installUpdateBtn.Visibility = Visibility.Visible;
+                    _installUpdateBtn.Content = UpdateService.IsInstalledCopy(GetSelfExePath()) ? "下载并安装" : "下载更新包";
+                    if (_toast != null) _toast("发现 AXION 新版本 v" + res.LatestVersion + "，点击「下载并安装/更新包」开始", AlertSeverity.Info);
+                }));
+            });
+        }
+
+        private void OnDownloadAndInstallUpdate(object sender, RoutedEventArgs e)
+        {
+            if (_updateBusy || _coord.Isolated || _latestUpdate == null || !_latestUpdate.HasUpdate) return;
+            bool isInstalled = UpdateService.IsInstalledCopy(GetSelfExePath());
+            if (isInstalled && !UiFactory.ConfirmSafetyAction(Window.GetWindow(this),
+                "下载并安装 AXION v" + _latestUpdate.LatestVersion,
+                "将从 GitHub 官方地址下载安装包并强制校验 SHA-256。\n校验通过后，程序会先安全退出并将风扇控制交还 BIOS，再启动新版安装器。",
+                "开始下载"))
+                return;
+
+            _updateBusy = true;
+            _checkUpdateBtn.IsEnabled = false;
+            _installUpdateBtn.IsEnabled = false;
+            _updateState.Text = "下载校验中...";
+            _updateState.Foreground = UiFactory.AccentBlue;
+            UpdateCheckResult info = _latestUpdate;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                UpdateDownloadResult dl = UpdateService.DownloadAndVerify(info, isInstalled);
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _updateBusy = false;
+                    _checkUpdateBtn.IsEnabled = true;
+                    _installUpdateBtn.IsEnabled = true;
+                    if (!dl.Success)
+                    {
+                        _updateState.Text = "下载失败";
+                        _updateState.Foreground = UiFactory.AccentAmber;
+                        if (_toast != null) _toast(dl.ErrorMessage, AlertSeverity.Danger);
+                        return;
+                    }
+                    _updateState.Text = "校验通过 v" + info.LatestVersion;
+                    _updateState.Foreground = UiFactory.AccentEmerald;
+                    if (dl.IsInstaller && isInstalled)
+                    {
+                        try
+                        {
+                            // 通过 cmd 延迟 2 秒再启动安装器，确保旧进程先完成安全退出并交还风扇给 BIOS。
+                            string cmdArgs = string.Format("/c ping -n 3 127.0.0.1 >nul & start \"\" \"{0}\"", dl.FilePath);
+                            Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), cmdArgs)
+                            {
+                                UseShellExecute = false,
+                                CreateNoWindow = true,
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            });
+                            if (_toast != null) _toast("校验通过，正在退出旧版并启动安装器…", AlertSeverity.Success);
+                            if (_requestExit != null) _requestExit();
+                        }
+                        catch (Exception ex)
+                        {
+                            if (_toast != null) _toast("启动安装器失败：" + ex.Message, AlertSeverity.Danger);
+                        }
+                    }
+                    else
+                    {
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "/select,\"" + dl.FilePath + "\"") { UseShellExecute = true });
+                            if (_toast != null) _toast("已下载并通过 SHA-256 校验，请退出当前版本后解压/运行", AlertSeverity.Success);
+                        }
+                        catch { }
+                    }
+                }));
+            });
+        }
+
+        private void OnOpenReleasePage(object sender, RoutedEventArgs e)
+        {
+            string url = (_latestUpdate != null && UpdateService.IsAllowedHttpsUrl(_latestUpdate.ReleasePageUrl))
+                ? _latestUpdate.ReleasePageUrl
+                : UpdateService.ReleasesPageUrl;
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch { }
+        }
+
+        private static string GetSelfExePath()
+        {
+            try { return Process.GetCurrentProcess().MainModule.FileName; }
+            catch { return ""; }
         }
 
         private void OnRunSelfTest(object sender, RoutedEventArgs e)

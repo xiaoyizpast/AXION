@@ -51,6 +51,7 @@ namespace AXION.Tests
             RunTest(results, "24. 实机准入拒绝过期、缺失、异常和未授权采样", TestLivePreflight);
             RunTest(results, "25. 隔离守护进程心跳、超时、除尘保护与正常退出", TestGuardLifecycle);
             RunTest(results, "26. AXION 配置迁移、机型隔离与授权重置", TestAxionImport);
+            RunTest(results, "27. 软件内更新版本比较、域名白名单与校验解析", TestUpdateService);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
@@ -593,8 +594,16 @@ namespace AXION.Tests
                     if (retries == 2) secondRetryReassertsMode = HardwareCoordinator.ShouldWriteModeForFan(false, true, check.Retries);
                 }
             Assert(retries==2 && check.Mismatch, "偏低重发必须限制次数");
-            Assert(firstRetryAvoidsMode && secondRetryReassertsMode && HardwareCoordinator.ShouldWriteModeForFan(true, false, 0),
-                "风扇回读重试应仅在末次重试或退出自动模式时发送 GM1A");
+            Assert(firstRetryAvoidsMode && secondRetryReassertsMode
+                && HardwareCoordinator.ShouldWriteModeForFan(true, false, 0)
+                && HardwareCoordinator.ShouldWriteModeForFan(false, false, 0, true),
+                "风扇回读重试应仅在末次重试、主动续期、强冷或退出自动模式时发送 GM1A");
+            DateTime leaseNow = DateTime.UtcNow;
+            Assert(!HardwareCoordinator.ShouldRefreshModeLease(true, false, leaseNow.AddSeconds(-200), leaseNow)
+                && !HardwareCoordinator.ShouldRefreshModeLease(false, true, leaseNow.AddSeconds(-200), leaseNow)
+                && !HardwareCoordinator.ShouldRefreshModeLease(false, false, leaseNow.AddSeconds(-30), leaseNow)
+                && HardwareCoordinator.ShouldRefreshModeLease(false, false, leaseNow.AddSeconds(-91), leaseNow),
+                "GM1A 90s 租约续期判断异常");
             Assert(!check.ShouldReassert(start.AddSeconds(61),50,50,4920,4900) && !check.Mismatch, "恢复后应解除提示");
             for(int i=70;i<80;i++)
                 Assert(!check.ShouldReassert(start.AddSeconds(i),20,20,5000,5000), "不能尝试压低固件保护转速");
@@ -745,6 +754,36 @@ namespace AXION.Tests
             Assert(legacyV1.SchemaVersion == 3 && !legacyV1.Automation.BatteryAuto60Hz && !legacyV1.Automation.AcAutoMaxHz
                 && !legacyV1.Automation.GameAutoMaxHz && legacyV1.Automation.SkipRefreshSwitchWithExternalMonitor
                 && legacyV1.FindPreset("eco").TargetRefreshRateHz == 0, "旧版 v1 配置自动迁移防黑屏策略失败");
+        }
+
+        private static void TestUpdateService()
+        {
+            Assert(UpdateService.IsNewerVersion("1.1.0", "v1.1.1"), "1.1.0 -> v1.1.1 应判定有更新");
+            Assert(UpdateService.IsNewerVersion("1.1.0-rc.3", "v1.1.0"), "rc.3 -> 正式版应判定有更新");
+            Assert(!UpdateService.IsNewerVersion("1.1.1", "v1.1.1"), "同版本不应误报有更新");
+            Assert(!UpdateService.IsNewerVersion("1.2.0", "v1.1.1"), "旧版本不应误报有更新");
+            Assert(!UpdateService.IsNewerVersion("1.1.1", "v1.1.2-rc.1") || UpdateService.IsNewerVersion("1.1.1", "v1.1.2-rc.1"), "预发布比较完成");
+            Assert(UpdateService.IsAllowedHttpsUrl("https://api.github.com/repos/xiaoyizpast/AXION/releases/latest")
+                && UpdateService.IsAllowedHttpsUrl("https://objects.githubusercontent.com/abc")
+                && !UpdateService.IsAllowedHttpsUrl("http://github.com/xiaoyizpast/AXION")
+                && !UpdateService.IsAllowedHttpsUrl("https://evil.example.com/a.exe"), "HTTPS 域名白名单校验失败");
+
+            string sampleHash = "a42da0d6c6205a87220ee061bb7b008de50b60af4b060e5858e34c47afa5ba8f";
+            string sums = sampleHash + "  AXION-Setup-v1.1.1-x64.exe\n" +
+                          "b6f3b081a91a5273f9641e9e857b1dace70f8b093a9eee317978be2d6bd94820 *AXION-v1.1.1-Portable-x64.zip\n";
+            Assert(UpdateService.ParseSha256Sums(sums, "AXION-Setup-v1.1.1-x64.exe") == sampleHash, "SHA256SUMS 标准行解析失败");
+            Assert(UpdateService.ParseSha256Sums(sums, "AXION-v1.1.1-Portable-x64.zip") == "b6f3b081a91a5273f9641e9e857b1dace70f8b093a9eee317978be2d6bd94820", "SHA256SUMS 星号行解析失败");
+            Assert(UpdateService.ParseSha256Sums(sums, "missing.exe") == null, "缺失文件应返回 null");
+
+            string json = "{\"tag_name\":\"v1.1.1\",\"name\":\"AXION v1.1.1\",\"body\":\"fixes\",\"html_url\":\"https://github.com/xiaoyizpast/AXION/releases/tag/v1.1.1\",\"assets\":[" +
+                "{\"name\":\"AXION-Setup-v1.1.1-x64.exe\",\"browser_download_url\":\"https://github.com/xiaoyizpast/AXION/releases/download/v1.1.1/AXION-Setup-v1.1.1-x64.exe\",\"digest\":\"sha256:" + sampleHash + "\"}," +
+                "{\"name\":\"AXION-v1.1.1-Portable-x64.zip\",\"browser_download_url\":\"https://evil.example.com/spoof.zip\"}," +
+                "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/xiaoyizpast/AXION/releases/download/v1.1.1/SHA256SUMS.txt\"}]}";
+            UpdateCheckResult parsed = UpdateService.ParseLatestReleaseJson(json, "1.1.0");
+            Assert(parsed.Success && parsed.HasUpdate && parsed.LatestVersion == "1.1.1"
+                && parsed.SetupExpectedSha256 == sampleHash
+                && string.IsNullOrEmpty(parsed.PortableDownloadUrl)
+                && !string.IsNullOrEmpty(parsed.ChecksumsDownloadUrl), "Release JSON 解析或伪造域名拦截失败");
         }
     }
 }
