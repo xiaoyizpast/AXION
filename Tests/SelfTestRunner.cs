@@ -52,6 +52,7 @@ namespace AXION.Tests
             RunTest(results, "25. 隔离守护进程心跳、超时、除尘保护与正常退出", TestGuardLifecycle);
             RunTest(results, "26. AXION 配置迁移、机型隔离与授权重置", TestAxionImport);
             RunTest(results, "27. 软件内更新版本比较、域名白名单与校验解析", TestUpdateService);
+            RunTest(results, "28. 多主板架构 (8F06/8D41)、Intel 只读 MSR 解码与分机型更新路由", TestMultiBoardAndPerModelUpdates);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
@@ -395,6 +396,11 @@ namespace AXION.Tests
                 string id = cfg.ActivePresetId;
                 Assert(coord.SaveCurrentAsCustomPreset("B").Success && cfg.ActivePresetId != id &&
                     cfg.GetActivePreset().Name == "B" && cfg.FindPreset(id).Name == "A", "连续保存不应覆盖预设");
+                Assert(!coord.DeleteCustomPreset("balanced").Success, "内置预设不应允许删除");
+                cfg.AcPresetId = cfg.ActivePresetId;
+                string delId = cfg.ActivePresetId;
+                Assert(coord.DeleteCustomPreset(delId).Success && cfg.FindPreset(delId) == null
+                    && cfg.ActivePresetId == "balanced" && cfg.AcPresetId == "balanced", "删除自定义预设或回退关联引用失败");
                 Assert(coord.SetWinKeyLock(true) && coord.Latest.WinKeyLocked && !coord.Hooks.IsWinLocked,
                     "模拟 Win 键锁不应安装键盘钩子");
                 Assert(coord.TrimMemoryNow().WasSimulated, "模拟环境不得修改进程工作集");
@@ -784,6 +790,132 @@ namespace AXION.Tests
                 && parsed.SetupExpectedSha256 == sampleHash
                 && string.IsNullOrEmpty(parsed.PortableDownloadUrl)
                 && !string.IsNullOrEmpty(parsed.ChecksumsDownloadUrl), "Release JSON 解析或伪造域名拦截失败");
+        }
+
+        private static void TestMultiBoardAndPerModelUpdates()
+        {
+            try
+            {
+                // 1. 多主板白名单与独立 Profile 目录隔离
+                Assert(BoardProfileRegistry.IsSupportedBoard("8F06")
+                    && BoardProfileRegistry.IsSupportedBoard("8d41")
+                    && !BoardProfileRegistry.IsSupportedBoard("8F07"), "多主板白名单校验失败");
+
+                Assert(BoardProfileRegistry.SelectBoard("8D41"), "切换至 8D41 Profile 失败");
+                BoardProfile p8d41 = BoardProfileRegistry.Active;
+                Assert(p8d41.IsIntel && p8d41.IsExperimental
+                    && p8d41.Pl1MaxW == 160 && p8d41.FanMaxSafe100Rpm == 60
+                    && p8d41.SupportsAdvancedOptimus && !p8d41.CleanCreekWriteAllowed
+                    && !p8d41.SupportsAmdCppc && !p8d41.SupportsAmdCurveOptimizer
+                    && p8d41.UsePowerOverlay, "8D41 Profile 关键硬件参数与护栏不符");
+                Assert(ConfigStore.DataDir.EndsWith("HP-8D41", StringComparison.OrdinalIgnoreCase), "8D41 配置目录未与 8F06 隔离");
+                Assert(!ConfigStore.MayReadLegacy("8D41", false), "8D41 不得继承旧版 8F06 配置");
+
+                // 2. 8D41 功耗墙 (15..160W, TPP 95..240W 对齐 GM28[8]=0x5F 与 OSH/OXH)、双扇 6000 RPM、Advanced Optimus (2) 放行、Dojo LightBar=0 与 CleanCreek 写入锁定
+                int pl1, pl2, tpp; string w;
+                Assert(p8d41.Pl1MinW == 15 && p8d41.Pl2MinW == 15 && p8d41.TppMinW == 95 && p8d41.TppMaxW == 240
+                    && HpBiosWmiClient.GetDojoTargetDeviceByte() == 0x00
+                    && SafetyGuard.ValidatePowerLimits(15, 15, 95, out pl1, out pl2, out tpp, out w)
+                    && pl1 == 15 && pl2 == 15 && tpp == 95
+                    && SafetyGuard.ValidatePowerLimits(160, 160, 240, out pl1, out pl2, out tpp, out w)
+                    && pl1 == 160 && pl2 == 160 && tpp == 240, "8D41 15..160W PL / 95..240W TPP 或 LightBar 通道校验失败");
+
+                // 2b. Darfon 0D62:54BF 单键 RGB 键盘 USB HID (MI_03) 报文构帧与 176-LED 亮度缩放校验
+                Assert(DojoKeyboardHidClient.LooksLikeDarfonVendorInterface(@"\\?\hid#vid_0d62&pid_54bf&mi_03#abc#{4d1e55b2-f16f-11cf-88cb-001111000030}")
+                    && !DojoKeyboardHidClient.LooksLikeDarfonVendorInterface(@"\\?\hid#vid_0d62&pid_54bf&mi_01#abc#{4d1e55b2-f16f-11cf-88cb-001111000030}")
+                    && !DojoKeyboardHidClient.LooksLikeDarfonVendorInterface(@"\\?\hid#vid_03f0&pid_01c5&col01#abc#{4d1e55b2-f16f-11cf-88cb-001111000030}"),
+                    "Darfon 0D62:54BF MI_03 接口过滤异常");
+                byte[] wireOn = DojoKeyboardHidClient.BuildWireReport(0x09, 0x00, 1, new byte[] { 0x01 });
+                Assert(wireOn.Length == 65 && wireOn[0] == 0x00 && wireOn[1] == 0x09 && wireOn[3] == 0x01 && wireOn[5] == 0x01,
+                    "Darfon HID 65字节开关报文构帧异常");
+                byte[] fxSwipe = DojoKeyboardHidClient.BuildEffectPayload(9, 2, 1, 0, null, 80);
+                Assert(fxSwipe.Length == 36 && fxSwipe[0] == 17 && fxSwipe[1] == 1 && fxSwipe[2] == 3 && fxSwipe[4] == 80 && fxSwipe[5] == 2,
+                    "Darfon HID Swipe 硬件动效构帧异常");
+                byte[,] zRgb = new byte[,] { { 200, 100, 50 }, { 200, 100, 50 }, { 200, 100, 50 }, { 200, 100, 50 } };
+                byte[] rMap, gMap, bMap;
+                DojoKeyboardHidClient.BuildColorMapFromFourZones(zRgb, 50, out rMap, out gMap, out bMap);
+                Assert(rMap.Length == 176 && rMap[0] == 100 && gMap[175] == 50 && bMap[88] == 25,
+                    "Darfon 176-LED 色图主机亮度缩放异常");
+                byte fCpu, fGpu;
+                Assert(SafetyGuard.ValidateFanTarget(60, 12, out fCpu, out fGpu, out w)
+                    && fCpu == 60 && fGpu == 19, "8D41 风扇 1900..6000 RPM 边界校验失败");
+                string muxErr;
+                Assert(SafetyGuard.ValidateGraphicsModeTarget(GraphicsMode.Optimus_UnsupportedOn8F06, out muxErr),
+                    "8D41 应允许 Advanced Optimus (2)");
+                TelemetrySnapshot cleanSnap = new TelemetrySnapshot
+                {
+                    Timestamp = DateTime.Now, PowerOnline = true,
+                    CpuTempC = 45, GpuTempC = 42, IrTempC = 32, GpuAvailable = true
+                };
+                List<string> ccFails;
+                Assert(!SafetyGuard.CheckCleanCreekPreconditions(cleanSnap, out ccFails) && ccFails.Count > 0,
+                    "8D41 尚未验证逆转除尘字节，必须锁定禁止写入");
+
+                // 3. Intel 只读 MSR 解码器校验 (IA32_TEMPERATURE_TARGET / PACKAGE_THERM_STATUS / RAPL PL1/PL2)
+                int intelTemp;
+                ulong target105 = (105UL << 16);
+                ulong statusValid62 = (1UL << 31) | ((105UL - 62UL) << 16);
+                Assert(PawnIoHal.DecodeIntelPackageTempC(target105, statusValid62, out intelTemp) && intelTemp == 62,
+                    "Intel 封装温度 MSR 解码异常");
+                Assert(!PawnIoHal.DecodeIntelPackageTempC(target105, (43UL << 16), out intelTemp),
+                    "Intel 温度有效位为 0 时必须拦截");
+                int iPl1, iPl2; bool iLocked;
+                ulong raplUnit = 3UL; // 1/8 W
+                ulong pkgLim = (1UL << 63) | ((160UL * 8UL) << 32) | (60UL * 8UL);
+                Assert(PawnIoHal.DecodeIntelPowerLimits(raplUnit, pkgLim, out iPl1, out iPl2, out iLocked)
+                    && iPl1 == 60 && iPl2 == 160 && iLocked, "Intel RAPL PL1/PL2 只读解码异常");
+
+                // 4. 分机型更新策略：验证 8F06 不误收 8D41 实验版/专属热修，8D41 优先选中 HP-8D41 专属包
+                string h1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+                string h2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+                string releasesJson = "[" +
+                    "{\"tag_name\":\"v1.2.1-8d41.1\",\"name\":\"8D41 Hotfix\",\"prerelease\":true," +
+                    "\"body\":\"<!-- axion-boards: 8D41 --><!-- axion-experimental: 8D41 -->\"," +
+                    "\"html_url\":\"https://github.com/xiaoyizpast/AXION/releases/tag/v1.2.1-8d41.1\",\"assets\":[" +
+                    "{\"name\":\"AXION-Setup-v1.2.1-HP-8D41-x64.exe\",\"browser_download_url\":\"https://github.com/xiaoyizpast/AXION/releases/download/v1.2.1-8d41.1/AXION-Setup-v1.2.1-HP-8D41-x64.exe\",\"digest\":\"sha256:" + h1 + "\"}," +
+                    "{\"name\":\"AXION-Setup-v1.2.1-x64.exe\",\"browser_download_url\":\"https://github.com/xiaoyizpast/AXION/releases/download/v1.2.1-8d41.1/AXION-Setup-v1.2.1-x64.exe\",\"digest\":\"sha256:" + h2 + "\"}]}," +
+                    "{\"tag_name\":\"v1.2.0\",\"name\":\"AXION v1.2.0\",\"prerelease\":false," +
+                    "\"body\":\"<!-- axion-boards: 8F06,8D41 --><!-- axion-verified: 8F06 --><!-- axion-experimental: 8D41 -->\"," +
+                    "\"html_url\":\"https://github.com/xiaoyizpast/AXION/releases/tag/v1.2.0\",\"assets\":[" +
+                    "{\"name\":\"AXION-Setup-v1.2.0-x64.exe\",\"browser_download_url\":\"https://github.com/xiaoyizpast/AXION/releases/download/v1.2.0/AXION-Setup-v1.2.0-x64.exe\",\"digest\":\"sha256:" + h2 + "\"}]}]";
+
+                UpdateCheckResult for8f06Stable = UpdateService.ParseReleasesJson(releasesJson, "1.1.1", "8F06", false);
+                Assert(for8f06Stable.Success && for8f06Stable.HasUpdate && for8f06Stable.LatestVersion == "1.2.0"
+                    && for8f06Stable.TargetChannel == "verified", "8F06 稳定通道应只获取 v1.2.0，跳过 8D41 实验版");
+
+                UpdateCheckResult for8d41StableOnly = UpdateService.ParseReleasesJson(releasesJson, "1.1.1", "8D41", false);
+                Assert(for8d41StableOnly.Success && !for8d41StableOnly.HasUpdate, "关闭实验性通道时 8D41 不应收到实验性版本");
+
+                UpdateCheckResult for8d41Exp = UpdateService.ParseReleasesJson(releasesJson, "1.1.1", "8D41", true);
+                Assert(for8d41Exp.Success && for8d41Exp.HasUpdate && for8d41Exp.LatestVersion == "1.2.1-8d41.1"
+                    && for8d41Exp.IsBoardSpecificAsset && for8d41Exp.SetupAssetName == "AXION-Setup-v1.2.1-HP-8D41-x64.exe"
+                    && for8d41Exp.SetupExpectedSha256 == h1, "8D41 实验通道应命中专属热修并优先选择 HP-8D41 资产");
+
+                // 5. 无驱 CPU 频率/功耗回退算式 + 8D41 模拟锁定 + 基础模式大师功耗调整
+                Assert(SystemTelemetryClient.ComputeWindowsCpuFreqMhz(180.0, 2700.0) == 4860, "Windows 无驱 CPU 频率计算异常");
+                Assert(SystemTelemetryClient.ConvertEnergyMeterMilliwattsToWatts(63934.45) == 63.9, "Windows Energy Meter 毫瓦转瓦异常");
+                Assert(BoardProfileRegistry.PinSimulatedBoard("8D41") && BoardProfileRegistry.SelectBoard("8F06")
+                    && BoardProfileRegistry.Active.BoardId == "8D41" && BoardProfileRegistry.Active.WmiControlsChassisLightBarOnly,
+                    "模拟指定机型锁定后不应被宿主主板覆盖");
+                var std8d41Cfg = new AppConfig { ActivePresetId = "office", StandardPresetId = "office" };
+                using (var simCoord = new HardwareCoordinator(std8d41Cfg, true, true))
+                {
+                    simCoord.Initialize();
+                    Assert(!simCoord.Advanced, "应处于基础模式");
+                    Assert(!simCoord.ApplyMasterModePowerControls(120, 140, 140, true, true, 55).Success,
+                        "非大师模式不应允许调用大师功耗面板");
+                    Assert(simCoord.ApplyPreset("unleashed").Success, "切至大师模式失败");
+                    Assert(simCoord.ApplyMasterModePowerControls(120, 150, 145, true, true, 56).Success
+                        && simCoord.Config.GetActivePreset().CpuPl1W == 120
+                        && simCoord.Config.GetActivePreset().CpuPl2W == 150
+                        && simCoord.Config.GetActivePreset().TppW == 145
+                        && simCoord.Config.IrThrottleThresholdC == 56, "基础模式大师功耗面板写入或边界校验失败");
+                }
+            }
+            finally
+            {
+                BoardProfileRegistry.ResetToDefault();
+            }
         }
     }
 }

@@ -5,7 +5,9 @@ using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
+using AXION.Models;
 
 namespace AXION.Services
 {
@@ -15,6 +17,9 @@ namespace AXION.Services
         public bool HasUpdate { get; set; }
         public string CurrentVersion { get; set; }
         public string LatestVersion { get; set; }
+        public string TargetBoardId { get; set; }
+        public string TargetChannel { get; set; }        // "verified" | "experimental"
+        public bool IsBoardSpecificAsset { get; set; }
         public string ReleaseName { get; set; }
         public string ReleaseNotes { get; set; }
         public string ReleasePageUrl { get; set; }
@@ -38,12 +43,17 @@ namespace AXION.Services
     }
 
     /// <summary>
-    /// GitHub Releases 软件内检查更新与 SHA-256 校验下载服务。
-    /// 安全约束：仅允许 HTTPS 访问 GitHub 官方域名；下载安装前强制校验 SHA-256（来自 GitHub digest 或 SHA256SUMS.txt）。
+    /// GitHub Releases 分机型在线检查更新与 SHA-256 校验下载服务。
+    /// 安全与分机型策略：
+    ///   - 仅允许 HTTPS 访问 GitHub 官方域名；下载安装前强制校验 SHA-256（来自 GitHub digest 或 SHA256SUMS.txt）；
+    ///   - 根据主板 ID 与 Release 元数据标记（axion-boards / axion-verified / axion-experimental）过滤：
+    ///     已验证机型默认只接收 verified 正式版，不误推其他机型热修或实验性预发布；
+    ///   - 若发布包同时包含单机型专属包（*-HP-&lt;BoardId&gt;-*）与通用包，优先选用当前主板专属资产。
     /// </summary>
     public static class UpdateService
     {
         public const string RepoSlug = "xiaoyizpast/AXION";
+        public const string ReleasesApiUrl = "https://api.github.com/repos/" + RepoSlug + "/releases?per_page=10";
         public const string LatestReleaseApiUrl = "https://api.github.com/repos/" + RepoSlug + "/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/" + RepoSlug + "/releases";
 
@@ -70,7 +80,7 @@ namespace AXION.Services
                 if (v != null) return string.Format("{0}.{1}.{2}", v.Major, v.Minor, v.Build);
             }
             catch { }
-            return "1.1.1";
+            return "1.3.0";
         }
 
         public static bool IsInstalledCopy(string exePath)
@@ -182,9 +192,18 @@ namespace AXION.Services
 
         public static UpdateCheckResult ParseLatestReleaseJson(string json, string currentVersion)
         {
+            string boardId = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.BoardId : HardwareConstants.ExpectedBoardId;
+            return ParseReleasesJson(json, currentVersion, boardId, true);
+        }
+
+        public static UpdateCheckResult ParseReleasesJson(string json, string currentVersion, string boardId, bool includeExperimental)
+        {
+            string normBoard = string.IsNullOrWhiteSpace(boardId) ? HardwareConstants.ExpectedBoardId : boardId.Trim().ToUpperInvariant();
             UpdateCheckResult res = new UpdateCheckResult
             {
                 CurrentVersion = currentVersion,
+                TargetBoardId = normBoard,
+                TargetChannel = includeExperimental ? "experimental" : "verified",
                 ReleasePageUrl = ReleasesPageUrl
             };
             if (string.IsNullOrWhiteSpace(json))
@@ -195,58 +214,45 @@ namespace AXION.Services
             try
             {
                 JavaScriptSerializer js = new JavaScriptSerializer();
-                Dictionary<string, object> root = js.Deserialize<Dictionary<string, object>>(json);
-                if (root == null)
+                object parsed = js.DeserializeObject(json);
+                List<Dictionary<string, object>> releases = new List<Dictionary<string, object>>();
+                if (parsed is object[])
+                {
+                    object[] arr = (object[])parsed;
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        Dictionary<string, object> item = arr[i] as Dictionary<string, object>;
+                        if (item != null) releases.Add(item);
+                    }
+                }
+                else if (parsed is Dictionary<string, object>)
+                {
+                    releases.Add((Dictionary<string, object>)parsed);
+                }
+
+                if (releases.Count == 0)
                 {
                     res.ErrorMessage = "无法解析更新信息";
                     return res;
                 }
-                string tag = GetStr(root, "tag_name");
-                if (string.IsNullOrWhiteSpace(tag))
-                {
-                    res.ErrorMessage = "未在 GitHub Release 中找到版本号";
-                    return res;
-                }
-                res.LatestVersion = tag.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? tag.Substring(1) : tag;
-                res.ReleaseName = GetStr(root, "name");
-                res.ReleaseNotes = GetStr(root, "body");
-                string htmlUrl = GetStr(root, "html_url");
-                if (IsAllowedHttpsUrl(htmlUrl)) res.ReleasePageUrl = htmlUrl;
 
-                object assetsObj;
-                if (root.TryGetValue("assets", out assetsObj) && assetsObj is System.Collections.ArrayList)
+                UpdateCheckResult bestMatch = null;
+                for (int i = 0; i < releases.Count; i++)
                 {
-                    System.Collections.ArrayList assets = (System.Collections.ArrayList)assetsObj;
-                    for (int i = 0; i < assets.Count; i++)
+                    UpdateCheckResult candidate = EvaluateSingleRelease(releases[i], currentVersion, normBoard, includeExperimental);
+                    if (candidate == null || !candidate.Success) continue;
+                    if (bestMatch == null || IsNewerVersion(bestMatch.LatestVersion, candidate.LatestVersion))
                     {
-                        Dictionary<string, object> a = assets[i] as Dictionary<string, object>;
-                        if (a == null) continue;
-                        string name = GetStr(a, "name");
-                        string url = GetStr(a, "browser_download_url");
-                        if (!IsAllowedHttpsUrl(url)) continue;
-                        object digestObj;
-                        string digest = a.TryGetValue("digest", out digestObj) ? ExtractDigestSha256(digestObj) : null;
-                        if (name.StartsWith("AXION-Setup-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            res.SetupAssetName = name;
-                            res.SetupDownloadUrl = url;
-                            res.SetupExpectedSha256 = digest;
-                        }
-                        else if (name.StartsWith("AXION-", StringComparison.OrdinalIgnoreCase) && name.IndexOf("Portable", StringComparison.OrdinalIgnoreCase) >= 0 && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                        {
-                            res.PortableAssetName = name;
-                            res.PortableDownloadUrl = url;
-                            res.PortableExpectedSha256 = digest;
-                        }
-                        else if (string.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
-                        {
-                            res.ChecksumsDownloadUrl = url;
-                        }
+                        bestMatch = candidate;
                     }
                 }
 
-                res.HasUpdate = IsNewerVersion(currentVersion, tag);
+                if (bestMatch != null) return bestMatch;
+
+                // 所有条目均被分机型策略过滤（例如仅面向其他主板或实验性通道），视为当前机型暂无新版本
                 res.Success = true;
+                res.HasUpdate = false;
+                res.LatestVersion = currentVersion;
                 return res;
             }
             catch (Exception ex)
@@ -256,14 +262,168 @@ namespace AXION.Services
             }
         }
 
+        private static UpdateCheckResult EvaluateSingleRelease(Dictionary<string, object> root, string currentVersion, string boardId, bool includeExperimental)
+        {
+            if (root == null) return null;
+            if (GetBool(root, "draft")) return null;
+            bool prerelease = GetBool(root, "prerelease");
+
+            string tag = GetStr(root, "tag_name");
+            if (string.IsNullOrWhiteSpace(tag)) return null;
+            string body = GetStr(root, "body");
+
+            HashSet<string> boards = ParseBoardMarker(body, "axion-boards");
+            HashSet<string> verifiedBoards = ParseBoardMarker(body, "axion-verified");
+            HashSet<string> expBoards = ParseBoardMarker(body, "axion-experimental");
+
+            // 若显式声明了目标主板集合且不包含当前主板，则跳过该 Release（防跨机型误推）
+            if (boards.Count > 0 && !boards.Contains(boardId) && !boards.Contains("ALL"))
+                return null;
+
+            string channel;
+            if (prerelease)
+            {
+                channel = "experimental";
+            }
+            else if (expBoards.Contains(boardId) && !verifiedBoards.Contains(boardId))
+            {
+                channel = "experimental";
+            }
+            else if (verifiedBoards.Contains(boardId))
+            {
+                channel = "verified";
+            }
+            else
+            {
+                // 旧版未标注元数据的正式 Release 默认视为 verified
+                channel = "verified";
+            }
+
+            if (channel == "experimental" && !includeExperimental)
+                return null;
+
+            UpdateCheckResult res = new UpdateCheckResult
+            {
+                CurrentVersion = currentVersion,
+                LatestVersion = tag.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? tag.Substring(1) : tag,
+                TargetBoardId = boardId,
+                TargetChannel = channel,
+                ReleaseName = GetStr(root, "name"),
+                ReleaseNotes = body,
+                ReleasePageUrl = ReleasesPageUrl
+            };
+            string htmlUrl = GetStr(root, "html_url");
+            if (IsAllowedHttpsUrl(htmlUrl)) res.ReleasePageUrl = htmlUrl;
+
+            string boardTokenA = "-HP-" + boardId + "-";
+            string boardTokenB = "-" + boardId + "-";
+            bool hasBoardSetup = false;
+            bool hasBoardPortable = false;
+            bool hasBoardSums = false;
+
+            object assetsObj;
+            object[] assetArray = null;
+            if (root.TryGetValue("assets", out assetsObj))
+            {
+                if (assetsObj is object[]) assetArray = (object[])assetsObj;
+                else if (assetsObj is System.Collections.ArrayList) assetArray = ((System.Collections.ArrayList)assetsObj).ToArray();
+            }
+
+            if (assetArray != null)
+            {
+                for (int i = 0; i < assetArray.Length; i++)
+                {
+                    Dictionary<string, object> a = assetArray[i] as Dictionary<string, object>;
+                    if (a == null) continue;
+                    string name = GetStr(a, "name");
+                    string url = GetStr(a, "browser_download_url");
+                    if (!IsAllowedHttpsUrl(url)) continue;
+                    object digestObj;
+                    string digest = a.TryGetValue("digest", out digestObj) ? ExtractDigestSha256(digestObj) : null;
+
+                    bool matchesBoard = name.IndexOf(boardTokenA, StringComparison.OrdinalIgnoreCase) >= 0
+                        || name.IndexOf(boardTokenB, StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool isOtherBoardAsset = !matchesBoard && IsTaggedForAnotherBoard(name, boardId);
+                    if (isOtherBoardAsset) continue;
+
+                    if (name.StartsWith("AXION-Setup-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (matchesBoard || !hasBoardSetup)
+                        {
+                            res.SetupAssetName = name;
+                            res.SetupDownloadUrl = url;
+                            res.SetupExpectedSha256 = digest;
+                            if (matchesBoard) { hasBoardSetup = true; res.IsBoardSpecificAsset = true; }
+                        }
+                    }
+                    else if (name.StartsWith("AXION-", StringComparison.OrdinalIgnoreCase) && name.IndexOf("Portable", StringComparison.OrdinalIgnoreCase) >= 0 && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (matchesBoard || !hasBoardPortable)
+                        {
+                            res.PortableAssetName = name;
+                            res.PortableDownloadUrl = url;
+                            res.PortableExpectedSha256 = digest;
+                            if (matchesBoard) { hasBoardPortable = true; res.IsBoardSpecificAsset = true; }
+                        }
+                    }
+                    else if (string.Equals(name, "SHA256SUMS-HP-" + boardId + ".txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        res.ChecksumsDownloadUrl = url;
+                        hasBoardSums = true;
+                    }
+                    else if (!hasBoardSums && string.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        res.ChecksumsDownloadUrl = url;
+                    }
+                }
+            }
+
+            res.HasUpdate = IsNewerVersion(currentVersion, tag);
+            res.Success = true;
+            return res;
+        }
+
+        private static bool IsTaggedForAnotherBoard(string assetName, string currentBoardId)
+        {
+            Match m = Regex.Match(assetName, @"-HP-([0-9A-Fa-f]{4})-", RegexOptions.IgnoreCase);
+            if (!m.Success) return false;
+            string found = m.Groups[1].Value.ToUpperInvariant();
+            return !string.Equals(found, currentBoardId, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static HashSet<string> ParseBoardMarker(string body, string markerKey)
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(body)) return set;
+            Match m = Regex.Match(body, @"<!--\s*" + Regex.Escape(markerKey) + @"\s*:\s*([^>]+?)\s*-->", RegexOptions.IgnoreCase);
+            if (!m.Success) return set;
+            string[] parts = m.Groups[1].Value.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string p = parts[i].Trim().ToUpperInvariant();
+                if (p.Length > 0) set.Add(p);
+            }
+            return set;
+        }
+
         public static UpdateCheckResult CheckForUpdate(string currentVersion)
         {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            string boardId = bp != null ? bp.BoardId : HardwareConstants.ExpectedBoardId;
+            bool includeExp = bp != null && bp.IsExperimental;
+            return CheckForUpdate(currentVersion, boardId, includeExp);
+        }
+
+        public static UpdateCheckResult CheckForUpdate(string currentVersion, string boardId, bool includeExperimental)
+        {
             if (string.IsNullOrWhiteSpace(currentVersion)) currentVersion = GetCurrentVersion();
+            if (string.IsNullOrWhiteSpace(boardId))
+                boardId = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.BoardId : HardwareConstants.ExpectedBoardId;
             try
             {
                 EnableTls12();
-                string json = DownloadString(LatestReleaseApiUrl, 12000, currentVersion);
-                return ParseLatestReleaseJson(json, currentVersion);
+                string json = DownloadString(ReleasesApiUrl, 12000, currentVersion);
+                return ParseReleasesJson(json, currentVersion, boardId, includeExperimental);
             }
             catch (WebException wex)
             {
@@ -271,11 +431,11 @@ namespace AXION.Services
                 string hint = (resp != null && (int)resp.StatusCode == 403)
                     ? "GitHub API 访问受限，请稍后再试或点击打开页面手动查看"
                     : "无法连接 GitHub（若处于内网或代理环境，请检查系统代理设置）";
-                return new UpdateCheckResult { CurrentVersion = currentVersion, ErrorMessage = hint };
+                return new UpdateCheckResult { CurrentVersion = currentVersion, TargetBoardId = boardId, ErrorMessage = hint };
             }
             catch (Exception ex)
             {
-                return new UpdateCheckResult { CurrentVersion = currentVersion, ErrorMessage = "检查更新失败：" + ex.Message };
+                return new UpdateCheckResult { CurrentVersion = currentVersion, TargetBoardId = boardId, ErrorMessage = "检查更新失败：" + ex.Message };
             }
         }
 
@@ -332,7 +492,7 @@ namespace AXION.Services
                 }
                 if (File.Exists(destPath)) File.Delete(destPath);
                 File.Move(partPath, destPath);
-                AppLogger.Audit("UPDATE", string.Format("已下载并校验 {0} (sha256={1})", safeName, actualHash));
+                AppLogger.Audit("UPDATE", string.Format("已下载并校验 {0} (board={1}, sha256={2})", safeName, info.TargetBoardId ?? "-", actualHash));
                 return new UpdateDownloadResult
                 {
                     Success = true,
@@ -411,6 +571,16 @@ namespace AXION.Services
             object v;
             if (dict != null && dict.TryGetValue(key, out v) && v != null) return v.ToString();
             return "";
+        }
+
+        private static bool GetBool(Dictionary<string, object> dict, string key)
+        {
+            object v;
+            if (dict != null && dict.TryGetValue(key, out v) && v != null)
+            {
+                try { return Convert.ToBoolean(v); } catch { }
+            }
+            return false;
         }
     }
 }

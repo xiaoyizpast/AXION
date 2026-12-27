@@ -296,7 +296,33 @@ namespace AXION.Hardware
             byte famcByte = (byte)(famcAuto ? 0x01 : 0x00);
             byte[] outB; uint rc; string err;
             bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, modeByte, famcByte }, 0, out outB, out rc, out err);
-            if (!ok) return HardwareOpResult.Fail("切换性能模式 (GM1A) 失败", err);
+            if (!ok)
+            {
+                // 兼容回退 1：部分机型/纯核显模式仅接受 OSH/OXH 标准 2 字节载荷 { 0xFF, modeByte }
+                string err2;
+                if (InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, modeByte }, 0, out outB, out rc, out err2))
+                {
+                    ok = true;
+                    AppLogger.Audit("WMI", string.Format("GM1A 2字节兼容路径已设置模式 {0} (FAMC={1})", HardwareConstants.GetThermalModeDisplayName(mode), famcByte));
+                }
+                else if (famcAuto && modeByte != (byte)ThermalMode.Balanced_L2)
+                {
+                    // 兼容回退 2：纯核显 (UMA) 模式下固件可能拒绝 L7/L8，回退 L2 平衡 (0x30) 恢复自动控扇
+                    string err3;
+                    if (InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, (byte)ThermalMode.Balanced_L2, 0x01 }, 0, out outB, out rc, out err3)
+                        || InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, (byte)ThermalMode.Balanced_L2 }, 0, out outB, out rc, out err3))
+                    {
+                        ok = true;
+                        AppLogger.Audit("WMI", "GM1A 原档位被固件拒绝，已自动回退 L2 平衡 (0x30) 恢复 BIOS 自动控扇");
+                        return HardwareOpResult.Ok("已回退 L2 平衡模式并恢复 BIOS 自动控扇");
+                    }
+                }
+            }
+            if (!ok)
+            {
+                string detail = string.IsNullOrEmpty(err) ? "" : ("（" + err + "）");
+                return HardwareOpResult.Fail("切换性能模式 (GM1A) 失败" + detail, err);
+            }
             AppLogger.Audit("WMI", string.Format("GM1A 已设置模式 {0}, FAMC={1}", HardwareConstants.GetThermalModeDisplayName(mode), famcByte));
             return HardwareOpResult.Ok(string.Format("已切换模式 {0}", HardwareConstants.GetThermalModeDisplayName(mode)));
         }
@@ -387,7 +413,17 @@ namespace AXION.Hardware
             return HardwareOpResult.Ok(string.Format("已写入 {0}，请重启电脑使其生效", HardwareConstants.GetGraphicsModeDisplayName(mode)));
         }
 
-        // ─── 4 区键盘灯效 (0x20009: LM02/03/04/05/0B) ────────────────
+        // ─── 4 区键盘 / 机身灯带灯效 (0x20009: LM02/03/04/05/0B) ──────────
+        /// <summary>
+        /// 对齐 OXH/HP SDK 协议：四区键盘使用 TargetDevice.FourZoneAni (0x01)，
+        /// 8D41 等仅 WMI 控灯带机型使用 TargetDevice.LightBar (0x00)。
+        /// </summary>
+        public static byte GetDojoTargetDeviceByte()
+        {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            return (bp != null && bp.WmiControlsChassisLightBarOnly) ? (byte)0x00 : (byte)0x01;
+        }
+
         public static byte MapBrightnessPctToDojo255(int pct)
         {
             int c = Math.Max(0, Math.Min(100, pct));
@@ -416,7 +452,7 @@ namespace AXION.Hardware
             if (protocolMode == 0 || protocolMode == 1)
             {
                 byte[] dojoOff = new byte[128];
-                dojoOff[0] = 0x01; // FourZoneAni
+                dojoOff[0] = GetDojoTargetDeviceByte();
                 dojoOff[1] = 0x00; // Static
                 dojoOff[3] = 0x00; // Off
                 dojoOff[6] = 4;    // 4 zones RGB=0
@@ -445,7 +481,7 @@ namespace AXION.Hardware
 
             byte bright255 = MapBrightnessPctToDojo255(brightnessPct);
             byte[] data = new byte[128];
-            data[0] = 0x01; // FourZoneAni
+            data[0] = GetDojoTargetDeviceByte();
             data[1] = 0x00; // 0 = 静态 4 区（同时退出之前的固件动画状态！）
             data[3] = bright255;
             data[6] = 4;
@@ -514,7 +550,7 @@ namespace AXION.Hardware
 
             byte bright255 = MapBrightnessPctToDojo255(brightnessPct);
             byte[] data = new byte[128];
-            data[0] = 0x01; // FourZoneAni
+            data[0] = GetDojoTargetDeviceByte();
             data[1] = (byte)Math.Max(1, Math.Min(9, effectId));
             byte b2 = BuildDojoControlByte(speed, direction, theme);
             data[2] = b2;
@@ -590,7 +626,7 @@ namespace AXION.Hardware
                 {
                     byte bright255 = MapBrightnessPctToDojo255(brightnessPct);
                     byte[] data = new byte[128];
-                    data[0] = 0x01; // FourZoneAni
+                    data[0] = GetDojoTargetDeviceByte();
                     data[1] = 0x00; // Static frame
                     data[3] = bright255;
                     data[6] = 4;

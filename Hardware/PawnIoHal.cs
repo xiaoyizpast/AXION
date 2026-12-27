@@ -84,9 +84,9 @@ namespace AXION.Hardware
         public PawnModuleHandle(string moduleFileName)
         {
             PawnIoDll.EnsureLoaded();
-            string path = Path.Combine(HardwareConstants.PawnModulesDir, moduleFileName);
-            if (!File.Exists(path))
-                throw new FileNotFoundException("未找到 PawnIO 模块: " + path);
+            string path = ResolveModulePath(moduleFileName);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                throw new FileNotFoundException("未找到 PawnIO 模块: " + moduleFileName);
 
             int hr = PawnIoDll.pawnio_open(out _handle);
             if (hr != 0)
@@ -123,6 +123,26 @@ namespace AXION.Hardware
             }
         }
 
+        private static string ResolveModulePath(string moduleFileName)
+        {
+            string[] dirs = new string[]
+            {
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "modules"),
+                @"C:\Program Files\PawnIO\modules",
+                HardwareConstants.PawnModulesDir
+            };
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                try
+                {
+                    string candidate = Path.Combine(dirs[i], moduleFileName);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch { }
+            }
+            return null;
+        }
+
         public void Dispose()
         {
             lock (_lock)
@@ -147,16 +167,29 @@ namespace AXION.Hardware
     {
         private const uint SMN_THM_TCON_CUR_TMP = 0x00059800;
 
-        private const uint MSR_MPERF = 0xC00000E7;
-        private const uint MSR_APERF = 0xC00000E8;
-        private const uint MSR_PWR_UNIT = 0xC0010299;
-        private const uint MSR_PKG_ENERGY = 0xC001029B;
-        private const uint MSR_CPPC_REQ = 0xC00102B3;
+        private const uint MSR_AMD_MPERF = 0xC00000E7;
+        private const uint MSR_AMD_APERF = 0xC00000E8;
+        private const uint MSR_AMD_PWR_UNIT = 0xC0010299;
+        private const uint MSR_AMD_PKG_ENERGY = 0xC001029B;
+        private const uint MSR_AMD_CPPC_REQ = 0xC00102B3;
+
+        // Intel Core Ultra (Arrow Lake / 8D41) 严格只读 MSR 常量（v1.2.0 禁止任何 Intel MSR 写入）
+        private const uint MSR_INTEL_MPERF = 0x000000E7;
+        private const uint MSR_INTEL_APERF = 0x000000E8;
+        private const uint MSR_INTEL_TEMP_TARGET = 0x000001A2;
+        private const uint MSR_INTEL_PKG_THERM_STATUS = 0x000001B1;
+        private const uint MSR_INTEL_RAPL_PWR_UNIT = 0x00000606;
+        private const uint MSR_INTEL_PKG_POWER_LIMIT = 0x00000610;
+        private const uint MSR_INTEL_PKG_ENERGY_STATUS = 0x00000611;
+        private const uint MSR_INTEL_HWP_REQUEST = 0x00000774;
 
         private PawnModuleHandle _amdMod;
+        private PawnModuleHandle _intelMod;
         private PawnModuleHandle _smuMod;
+        private bool _isIntelPlatform;
+        private ulong _intelTempTargetRaw;
 
-        private readonly ChannelCircuitBreaker _ecBreaker = new ChannelCircuitBreaker("AMD_SMN_TEMP", 3);
+        private readonly ChannelCircuitBreaker _ecBreaker = new ChannelCircuitBreaker("CPU_TEMP", 3);
         private readonly ChannelCircuitBreaker _msrBreaker = new ChannelCircuitBreaker("PawnIO_MSR", 3);
         private readonly ChannelCircuitBreaker _smuBreaker = new ChannelCircuitBreaker("PawnIO_SMU", 3);
 
@@ -173,10 +206,11 @@ namespace AXION.Hardware
         public ChannelCircuitBreaker MsrBreaker { get { return _msrBreaker; } }
         public ChannelCircuitBreaker SmuBreaker { get { return _smuBreaker; } }
 
-        // EcReady 现在映射至安全无冲突的 AMD SMN 温度通道（彻底零裸 EC 端口访问）
-        public bool EcReady { get { return _smuMod != null; } }
-        public bool MsrReady { get { return _amdMod != null; } }
-        public bool SmuReady { get { return _smuMod != null; } }
+        // EcReady 映射至安全无冲突的 CPU 温度通道（AMD SMN 或 Intel 只读 MSR，零裸 EC 端口访问）
+        public bool EcReady { get { return _isIntelPlatform ? (_intelMod != null) : (_smuMod != null); } }
+        public bool MsrReady { get { return _isIntelPlatform ? (_intelMod != null) : (_amdMod != null); } }
+        public bool SmuReady { get { return !_isIntelPlatform && _smuMod != null; } }
+        public bool IsIntelPlatform { get { return _isIntelPlatform; } }
         public string SmuVersionStr { get; private set; }
         public int SmuCodeNameId { get; private set; }
         public int BaseClockMhz { get { return (int)Math.Round(_baseClockMhz); } }
@@ -188,15 +222,44 @@ namespace AXION.Hardware
 
         public void InitializeAll()
         {
-            AppLogger.Info("PAWNIO", "已禁用裸 EC (0x62/0x66) 端口轮询，CPU 温度改由 AMD Zen 5 SMN + ACPI WMI 安全通道提供");
-
+            _isIntelPlatform = BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.IsIntel;
             _baseClockMhz = QueryCpuBaseClockMhz();
+
+            if (_isIntelPlatform)
+            {
+                AppLogger.Info("PAWNIO", "检测到 Intel 平台，启用严格只读 IntelMSR.bin 遥测（禁用 AMD SMU/CPPC 与一切 MSR 写入）");
+                try
+                {
+                    _intelMod = new PawnModuleHandle("IntelMSR.bin");
+                    ulong pwrUnit;
+                    if (TryReadIntelMsrInternal(MSR_INTEL_RAPL_PWR_UNIT, 0, out pwrUnit))
+                    {
+                        int esu = (int)((pwrUnit >> 8) & 0x1F);
+                        _energyUnit = Math.Pow(0.5, esu);
+                    }
+                    TryReadIntelMsrInternal(MSR_INTEL_TEMP_TARGET, 0, out _intelTempTargetRaw);
+                    _msrBreaker.RecordSuccess();
+                    _ecBreaker.RecordSuccess();
+                    int pkgT;
+                    if (TryReadIntelPackageTempC(out pkgT))
+                        AppLogger.Info("PAWNIO", string.Format("IntelMSR.bin 加载成功 (基准频率={0} MHz, 封装温度={1}°C)", BaseClockMhz, pkgT));
+                    else
+                        AppLogger.Info("PAWNIO", string.Format("IntelMSR.bin 加载成功 (基准频率={0} MHz, 温度将回退至 ACPI RTMP)", BaseClockMhz));
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("PAWNIO", "IntelMSR.bin 未就绪，将使用 ACPI RTMP 只读遥测", ex.Message);
+                }
+                return;
+            }
+
+            AppLogger.Info("PAWNIO", "已禁用裸 EC (0x62/0x66) 端口轮询，CPU 温度改由 AMD Zen 5 SMN + ACPI WMI 安全通道提供");
 
             try
             {
                 _amdMod = new PawnModuleHandle("AMDFamily17.bin");
                 ulong pwrUnit;
-                if (TryReadMsrInternal(MSR_PWR_UNIT, 0, out pwrUnit))
+                if (TryReadMsrInternal(MSR_AMD_PWR_UNIT, 0, out pwrUnit))
                 {
                     int esu = (int)((pwrUnit >> 8) & 0x1F);
                     _energyUnit = Math.Pow(0.5, esu);
@@ -232,6 +295,64 @@ namespace AXION.Hardware
         }
 
         /// <summary>
+        /// 解码 Intel IA32_TEMPERATURE_TARGET (0x1A2) + IA32_PACKAGE_THERM_STATUS (0x1B1) 封装温度。
+        /// </summary>
+        public static bool DecodeIntelPackageTempC(ulong tempTargetMsr, ulong pkgThermStatusMsr, out int tempC)
+        {
+            tempC = 0;
+            // bit 31 = Reading Valid
+            if ((pkgThermStatusMsr & (1UL << 31)) == 0UL) return false;
+            int tjMax = (int)((tempTargetMsr >> 16) & 0xFFUL);
+            if (tjMax < 80 || tjMax > 125) tjMax = 105;
+            int dts = (int)((pkgThermStatusMsr >> 16) & 0x7FUL);
+            int t = tjMax - dts;
+            if (t < 10 || t > 125) return false;
+            tempC = t;
+            return true;
+        }
+
+        /// <summary>
+        /// 解码 Intel MSR_RAPL_POWER_UNIT (0x606) + MSR_PKG_POWER_LIMIT (0x610) 只读 PL1/PL2 与锁定位。
+        /// </summary>
+        public static bool DecodeIntelPowerLimits(ulong raplUnitMsr, ulong pkgPowerLimitMsr, out int pl1W, out int pl2W, out bool locked)
+        {
+            pl1W = 0; pl2W = 0; locked = false;
+            int puExp = (int)(raplUnitMsr & 0xFUL);
+            if (puExp > 15) return false;
+            double powerUnit = Math.Pow(0.5, puExp);
+            int rawPl1 = (int)(pkgPowerLimitMsr & 0x7FFFUL);
+            int rawPl2 = (int)((pkgPowerLimitMsr >> 32) & 0x7FFFUL);
+            locked = ((pkgPowerLimitMsr >> 63) & 1UL) != 0UL;
+            pl1W = (int)Math.Round(rawPl1 * powerUnit);
+            pl2W = (int)Math.Round(rawPl2 * powerUnit);
+            return pl1W > 0 || pl2W > 0;
+        }
+
+        private bool TryReadIntelPackageTempC(out int tempC)
+        {
+            tempC = 0;
+            if (_intelMod == null) return false;
+            string blocked;
+            if (!_ecBreaker.AllowAttempt(out blocked)) return false;
+            try
+            {
+                ulong status;
+                if (!TryReadIntelMsrInternal(MSR_INTEL_PKG_THERM_STATUS, 0, out status)) return false;
+                if (DecodeIntelPackageTempC(_intelTempTargetRaw, status, out tempC))
+                {
+                    _ecBreaker.RecordSuccess();
+                    return true;
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                _ecBreaker.RecordFailure(ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
         /// 解码 AMD Family 17h/19h/1Ah (Zen 1~Zen 5 / 9955HX) SMN THM_TCON_CUR_TMP (0x00059800) 温度寄存器。
         /// 遵循 Linux k10temp 规范：bit[31:21] * 0.125°C，若 bit[19]=1 则减去 49°C 偏移。
         /// </summary>
@@ -252,6 +373,7 @@ namespace AXION.Hardware
         public bool TryReadCpuSmnTempC(out int tempC)
         {
             tempC = 0;
+            if (_isIntelPlatform) return TryReadIntelPackageTempC(out tempC);
             if (_smuMod == null) return false;
             string blocked;
             if (!_ecBreaker.AllowAttempt(out blocked)) return false;
@@ -332,10 +454,11 @@ namespace AXION.Hardware
             return (est >= 400 && est <= 6200) ? est : 0;
         }
 
-        // ─── AMD MSR：RAPL 功耗 + APERF/MPERF 频率 + CPPC 精准限频 ───
+        // ─── CPU MSR：AMD (RAPL + APERF/MPERF + CPPC) / Intel 严格只读 (RAPL + APERF/MPERF + HWP) ───
         public bool TrySampleCpuMsr(out CpuMsrSample sample)
         {
             sample = new CpuMsrSample();
+            if (_isIntelPlatform) return TrySampleIntelMsr(out sample);
             if (_amdMod == null) return false;
             string blocked;
             if (!_msrBreaker.AllowAttempt(out blocked)) return false;
@@ -343,7 +466,7 @@ namespace AXION.Hardware
             try
             {
                 ulong reqVal, engVal, mperf, aperf;
-                if (!TryReadMsrInternal(MSR_CPPC_REQ, 0, out reqVal))
+                if (!TryReadMsrInternal(MSR_AMD_CPPC_REQ, 0, out reqVal))
                 {
                     _msrBreaker.RecordFailure("读取 CPPC_REQ 失败");
                     return false;
@@ -353,9 +476,70 @@ namespace AXION.Hardware
                 sample.CppcEpp = (int)((reqVal >> 24) & 0xFF);
 
                 DateTime now = DateTime.UtcNow;
-                bool gotE = TryReadMsrInternal(MSR_PKG_ENERGY, 0, out engVal);
-                bool gotM = TryReadMsrInternal(MSR_MPERF, 0, out mperf);
-                bool gotA = TryReadMsrInternal(MSR_APERF, 0, out aperf);
+                bool gotE = TryReadMsrInternal(MSR_AMD_PKG_ENERGY, 0, out engVal);
+                bool gotM = TryReadMsrInternal(MSR_AMD_MPERF, 0, out mperf);
+                bool gotA = TryReadMsrInternal(MSR_AMD_APERF, 0, out aperf);
+
+                if (gotE && gotM && gotA)
+                {
+                    uint curE = (uint)(engVal & 0xFFFFFFFFUL);
+                    if (_hasPrevEnergy)
+                    {
+                        double dt = (now - _prevSampleUtc).TotalSeconds;
+                        if (dt >= 0.25 && dt <= 10.0 && _energyUnit > 0)
+                        {
+                            uint dE = unchecked(curE - _prevEnergyRaw);
+                            sample.PackageWatts = Math.Round((dE * _energyUnit) / dt, 1);
+                            ulong dM = unchecked(mperf - _prevMperf);
+                            ulong dA = unchecked(aperf - _prevAperf);
+                            int est = ComputeEstFreqMhz(dA, dM, _baseClockMhz);
+                            if (est > 0) sample.EstFreqMhz = est;
+                        }
+                    }
+                    _prevEnergyRaw = curE;
+                    _prevMperf = mperf;
+                    _prevAperf = aperf;
+                    _prevSampleUtc = now;
+                    _hasPrevEnergy = true;
+                }
+
+                _msrBreaker.RecordSuccess();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _msrBreaker.RecordFailure(ex.Message);
+                return false;
+            }
+        }
+
+        private bool TrySampleIntelMsr(out CpuMsrSample sample)
+        {
+            sample = new CpuMsrSample();
+            if (_intelMod == null) return false;
+            string blocked;
+            if (!_msrBreaker.AllowAttempt(out blocked)) return false;
+
+            try
+            {
+                ulong hwpVal;
+                if (TryReadIntelMsrInternal(MSR_INTEL_HWP_REQUEST, 0, out hwpVal))
+                {
+                    sample.CppcMinPerf = (int)(hwpVal & 0xFF);
+                    sample.CppcMaxPerf = (int)((hwpVal >> 8) & 0xFF);
+                    sample.CppcEpp = (int)((hwpVal >> 24) & 0xFF);
+                }
+
+                DateTime now = DateTime.UtcNow;
+                ulong engVal, mperf, aperf;
+                bool gotE = TryReadIntelMsrInternal(MSR_INTEL_PKG_ENERGY_STATUS, 0, out engVal);
+                bool gotM = TryReadIntelMsrInternal(MSR_INTEL_MPERF, 0, out mperf);
+                bool gotA = TryReadIntelMsrInternal(MSR_INTEL_APERF, 0, out aperf);
+                if (!gotE && !gotM && !gotA)
+                {
+                    _msrBreaker.RecordFailure("读取 Intel RAPL/APERF MSR 失败");
+                    return false;
+                }
 
                 if (gotE && gotM && gotA)
                 {
@@ -392,6 +576,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult ApplyCppcLimitAllCores(int minPerf, int maxPerf, int epp)
         {
+            if (_isIntelPlatform || (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsAmdCppc))
+                return HardwareOpResult.Fail("当前 Intel 平台不使用 AMD CPPC MSR，频率由功耗墙与 Windows 电源模式控制");
             if (_amdMod == null)
                 return HardwareOpResult.Fail("AMDFamily17 PawnIO 模块未就绪");
             string blocked;
@@ -410,7 +596,7 @@ namespace AXION.Hardware
                 for (int c = 0; c < ncpu; c++)
                 {
                     ulong cur;
-                    if (!TryReadMsrInternal(MSR_CPPC_REQ, c, out cur)) continue;
+                    if (!TryReadMsrInternal(MSR_AMD_CPPC_REQ, c, out cur)) continue;
                     // 保留 des_perf (byte2) 与高 32 位，仅更新 max(byte0)、min(byte1)、epp(byte3)
                     ulong next = (cur & ~0xFF00FFFFUL)
                         | (ulong)sMax
@@ -433,6 +619,26 @@ namespace AXION.Hardware
             {
                 _msrBreaker.RecordFailure(ex.Message);
                 return HardwareOpResult.Fail("应用 CPPC 限频异常", ex.Message);
+            }
+        }
+
+        private bool TryReadIntelMsrInternal(uint msr, int cpuIdx, out ulong val)
+        {
+            val = 0;
+            if (_intelMod == null || cpuIdx < 0 || cpuIdx >= 64) return false;
+            IntPtr thread = PawnIoDll.GetCurrentThread();
+            UIntPtr prev = PawnIoDll.SetThreadAffinityMask(thread, (UIntPtr)(1UL << cpuIdx));
+            if (prev == UIntPtr.Zero) return false;
+            try
+            {
+                ulong[] o; int g;
+                int hr = _intelMod.ExecuteHr("ioctl_read_msr", new ulong[] { msr }, 1, out o, out g);
+                if (hr == 0 && g >= 1) { val = o[0]; return true; }
+                return false;
+            }
+            finally
+            {
+                PawnIoDll.SetThreadAffinityMask(thread, prev);
             }
         }
 
@@ -468,7 +674,7 @@ namespace AXION.Hardware
             try
             {
                 ulong[] o; int g;
-                int hr = _amdMod.ExecuteHr("ioctl_write_msr", new ulong[] { MSR_CPPC_REQ, val }, 0, out o, out g);
+                int hr = _amdMod.ExecuteHr("ioctl_write_msr", new ulong[] { MSR_AMD_CPPC_REQ, val }, 0, out o, out g);
                 return hr == 0;
             }
             finally
@@ -508,6 +714,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult SetAllCoreCo(int offset)
         {
+            if (_isIntelPlatform || (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsAmdCurveOptimizer))
+                return HardwareOpResult.Fail("当前 Intel 平台不支持 AMD Curve Optimizer (SMU)");
             if (_smuMod == null)
                 return HardwareOpResult.Fail("RyzenSMU PawnIO 模块未就绪");
             string blocked;
@@ -543,6 +751,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult SetPerCoreCo(int physicalCoreIndex, int offset)
         {
+            if (_isIntelPlatform || (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsAmdCurveOptimizer))
+                return HardwareOpResult.Fail("当前 Intel 平台不支持 AMD Curve Optimizer (SMU)");
             if (_smuMod == null)
                 return HardwareOpResult.Fail("RyzenSMU PawnIO 模块未就绪");
             string blocked;
@@ -637,6 +847,7 @@ namespace AXION.Hardware
         {
             if (_smuMod != null) { _smuMod.Dispose(); _smuMod = null; }
             if (_amdMod != null) { _amdMod.Dispose(); _amdMod = null; }
+            if (_intelMod != null) { _intelMod.Dispose(); _intelMod = null; }
         }
     }
 }

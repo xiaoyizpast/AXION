@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$version = '1.1.1'
+$version = '1.3.0'
 $setup = Join-Path $dist "AXION-Setup-v$version-x64.exe"
 $zip = Join-Path $dist "AXION-v$version-Portable-x64.zip"
 $exe = Join-Path $root 'AXION.exe'
@@ -25,6 +25,16 @@ foreach ($rel in $files) {
     } finally { $stream.Dispose() }
 }
 $application = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+foreach ($prof in @('HP-8F06.json','HP-8D41.json')) {
+    $ps = $application.GetManifestResourceStream('AXION.Profiles.' + $prof)
+    if (!$ps) { throw "Missing embedded profile: $prof" }
+    try {
+        if ((Get-FileHash -InputStream $ps -Algorithm SHA256).Hash -ne
+            (Get-FileHash -LiteralPath (Join-Path $root ('Profiles\' + $prof)) -Algorithm SHA256).Hash) {
+            throw "Embedded profile mismatch: $prof"
+        }
+    } finally { $ps.Dispose() }
+}
 $notice = $application.GetManifestResourceStream('AXION.Disclaimer')
 if (!$notice) { throw 'Missing embedded disclaimer' }
 try {

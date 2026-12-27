@@ -152,10 +152,11 @@ namespace AXION.UI.Pages
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE8A7", "关闭窗口最小化到托盘",
                 "关闭窗口后继续在后台运行，可从托盘菜单完全退出", _closeToTrayToggle));
 
-            // ─── 软件版本与在线更新（普通/高级模式均可用） ───────────────────
+            // ─── 软件版本与分机型在线更新（普通/高级模式均可用） ────────────────
+            BoardProfile activeBp = BoardProfileRegistry.Active;
             string curVer = UpdateService.GetCurrentVersion();
             StackPanel updateBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _updateState = new TextBlock { Text = "当前 v" + curVer, FontSize = 12.5, Foreground = UiFactory.TextSecondary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            _updateState = new TextBlock { Text = string.Format("v{0} ({1} · {2})", curVer, activeBp.BoardId, activeBp.StatusLabel), FontSize = 12.5, Foreground = UiFactory.TextSecondary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
             _checkUpdateBtn = UiFactory.CreateSecondaryButton("检查更新", OnCheckUpdate);
             _checkUpdateBtn.Margin = new Thickness(0, 0, 8, 0);
             _installUpdateBtn = UiFactory.CreateSecondaryButton("下载并更新", OnDownloadAndInstallUpdate);
@@ -166,8 +167,20 @@ namespace AXION.UI.Pages
             updateBtns.Children.Add(_checkUpdateBtn);
             updateBtns.Children.Add(_installUpdateBtn);
             updateBtns.Children.Add(_openReleaseBtn);
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uE895", "软件更新 (GitHub Releases)",
-                "自动检查 xiaoyizpast/AXION 最新正式版，下载前强制校验 SHA-256；安装版更新前会先安全退出交还控扇", updateBtns));
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uE895", "软件更新 (按机型通道路由)",
+                "自动按当前主板 (" + activeBp.BoardId + ") 筛选适用版本，优先拉取单机型包并强制校验 SHA-256；安装版更新前会先安全退出交还控扇", updateBtns));
+
+            CheckBox expUpdateToggle = UiFactory.CreateToggle("", _coord.Config.ReceiveExperimentalUpdates);
+            expUpdateToggle.Click += delegate
+            {
+                _coord.Config.ReceiveExperimentalUpdates = (expUpdateToggle.IsChecked == true);
+                _coord.SaveConfigQuiet();
+                if (_toast != null) _toast(_coord.Config.ReceiveExperimentalUpdates
+                    ? "已开启接收本机型实验性更新通道"
+                    : "已切回仅接收本机型已验证正式版", AlertSeverity.Info);
+            };
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uEBE8", "接收本机型实验性更新",
+                "已验证机型默认关闭以防跨机型误推测试版；实验性机型 (" + activeBp.BoardId + ") 建议保持开启以获取适配修复", expUpdateToggle));
 
             if (!coord.Advanced) { Content=root; return; }
             StackPanel toolBtns = new StackPanel { Orientation = Orientation.Horizontal };
@@ -255,9 +268,11 @@ namespace AXION.UI.Pages
             _updateState.Text = "正在检查...";
             _updateState.Foreground = UiFactory.TextSecondary;
             string cur = UpdateService.GetCurrentVersion();
+            string boardId = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.BoardId : HardwareConstants.ExpectedBoardId;
+            bool includeExp = _coord.Config.ReceiveExperimentalUpdates;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                UpdateCheckResult res = UpdateService.CheckForUpdate(cur);
+                UpdateCheckResult res = UpdateService.CheckForUpdate(cur, boardId, includeExp);
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     _updateBusy = false;
@@ -272,16 +287,17 @@ namespace AXION.UI.Pages
                     }
                     if (!res.HasUpdate)
                     {
-                        _updateState.Text = "已是最新 v" + res.CurrentVersion;
+                        _updateState.Text = "已是最新 v" + res.CurrentVersion + " (" + boardId + ")";
                         _updateState.Foreground = UiFactory.AccentEmerald;
-                        if (_toast != null) _toast("当前已是最新正式版 (v" + res.CurrentVersion + ")", AlertSeverity.Success);
+                        if (_toast != null) _toast(string.Format("当前 {0} 通道已是最新 (v{1})", boardId, res.CurrentVersion), AlertSeverity.Success);
                         return;
                     }
-                    _updateState.Text = "发现新版本 v" + res.LatestVersion;
+                    string chTag = string.Equals(res.TargetChannel, "experimental", StringComparison.OrdinalIgnoreCase) ? "实验性" : "正式版";
+                    _updateState.Text = string.Format("发现 v{0} ({1}·{2})", res.LatestVersion, boardId, chTag);
                     _updateState.Foreground = UiFactory.AccentBlue;
                     _installUpdateBtn.Visibility = Visibility.Visible;
                     _installUpdateBtn.Content = UpdateService.IsInstalledCopy(GetSelfExePath()) ? "下载并安装" : "下载更新包";
-                    if (_toast != null) _toast("发现 AXION 新版本 v" + res.LatestVersion + "，点击「下载并安装/更新包」开始", AlertSeverity.Info);
+                    if (_toast != null) _toast(string.Format("发现适用于 {0} 的 AXION v{1}（{2}），点击「下载并安装/更新包」开始", boardId, res.LatestVersion, chTag), AlertSeverity.Info);
                 }));
             });
         }

@@ -1,12 +1,12 @@
 # AXION · 轴子
 
-**Windows 笔记本性能控制台** · `1.1.1` 正式版 · Windows x64 · .NET Framework 4.8 · MIT
+**Windows 笔记本性能控制台** · `1.3.0` 正式版 · Windows x64 · .NET Framework 4.8 · MIT
 
-AXION 把 CPU 与 GPU 温度、双风扇转速、性能档位和四区键盘灯光放在一个窗口里。日常使用可以让 BIOS 自动控扇，需要快速散热时再开启强冷。手动调速、风扇曲线和功耗调节放在高级模式中。
+AXION 把 CPU 与 GPU 温度、双风扇转速、性能档位和键盘灯光放在一个窗口里。日常使用可以让 BIOS 自动控扇，需要快速散热时再开启强冷。手动调速、风扇曲线和功耗调节放在高级模式中。
 
-**当前仅适配 HP OMEN 16 的 `8F06` 主板。** 同系列笔记本可能使用不同主板。首次使用请先阅读 [使用风险与免责条款](DISCLAIMER.md)，不确定机型时使用模拟模式。
+**当前支持多主板档案：HP OMEN 16 (`8F06`，已验证) 与 HP OMEN MAX 16 2025 (`8D41`，实验性)。** 详见 [多主板硬件档案对比](docs/BOARD_PROFILES.md)。同系列笔记本可能使用不同主板。首次使用请先阅读 [使用风险与免责条款](DISCLAIMER.md)，不确定机型时使用模拟模式。
 
-[使用指南](docs/GUIDE.md) · [构建与验证](#构建与验证) · [许可证](LICENSE)
+[使用指南](docs/GUIDE.md) · [多主板档案](docs/BOARD_PROFILES.md) · [构建与验证](#构建与验证) · [许可证](LICENSE)
 
 ![AXION 普通模式总览，显示四档调度、两条温度曲线和自动与强冷两个风扇选项。截图使用模拟数据。](docs/overview.png)
 
@@ -21,11 +21,13 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 | 检查项 | 当前支持范围 |
 | --- | --- |
-| 主板与固件 | `Product` 为 `8F06`。实测 BIOS 为 `F.04`，其他版本尚未逐一验证 |
-| 参考硬件 | AMD Ryzen 9 9955HX + NVIDIA GeForce RTX 5060 Laptop（已实机验证）；同 `8F06` 主板的其他显卡版本（如 RTX 5070 Laptop 等）通过 NVML 动态识别型号与 TGP 上下限，纯核显模式自动跳过独显控制 |
-| 系统 | Windows x64，需 .NET Framework 4.8。实机模式需要管理员权限 |
-| 风扇和灯光 | 使用 HP BIOS WMI。四区灯效支持 Dojo 和 Basic 通道 |
-| CPU 传感器 | 当前仍使用 [PawnIO](https://pawnio.eu/) 读取处理器温度、封装功耗和频率相关数据。部分高级调校同样依赖它 |
+| 主板与固件 | **`8F06`（已验证）**：HP OMEN 16 (`16-ap1xxx`，实测 BIOS `F.04`)；**`8D41`（实验性）**：HP OMEN MAX 16 2025 (`16-ah0xxx`，实测采集 BIOS `F.24`) |
+| 参考硬件 | `8F06`：AMD Ryzen 9 9955HX + NVIDIA GeForce RTX 5060/5070 Laptop（NVML 动态识别 TGP）；`8D41`：Intel Core Ultra 9 275HX + NVIDIA GeForce RTX 5070 Ti Laptop (80W/140W)，Intel MSR 严格只读，支持 Advanced Optimus (`2`) 与 6000 RPM 上限 |
+| 机型适配采集 | 其他 OMEN 主板可运行 `scripts/Run-AXION-Hardware-Probe.bat` 进行 100% 只读硬件采集提交档案 |
+| 分机型更新 | 「设置 → 软件更新」按当前主板 ID 与通道（`verified` / `experimental`）自动筛选 Release，已验证机型默认不接收其他机型或实验性预发布 |
+| 系统 | Windows x64，需 .NET Framework 4.8。实机模式需要管理员权限；Modern Standby 机型自动兼容 Win11 Power Overlay 电源模式 |
+| 风扇和灯光 | 使用 HP BIOS WMI。`8F06` 支持四区 Dojo/Basic 灯效与逆转除尘；`8D41` 支持 Darfon USB HID (`0D62:54BF MI_03`) 单键 RGB 键盘与 BIOS WMI D 面灯带双路独立控制，逆转除尘写入已锁定待实机验证 |
+| CPU 传感器 | 优先使用 [PawnIO](https://pawnio.eu/)（AMD 用 `AMDFamily17.bin` + `RyzenSMU.bin`；Intel 用只读 `IntelMSR.bin`），缺失时自动回退 Windows 原生无驱 `% Processor Performance` + `Energy Meter (RAPL)` 与 ACPI 温区 |
 | GPU 传感器 | 通过 NVIDIA 驱动提供的 NVML 读取。独显直连时要求有有效的 GPU 温度 |
 
 安装包不附带 PawnIO 或自研内核驱动。CPU 直读失败时，程序会尝试读取固件温区。该温区与 CPU 核心温度的对应关系尚未充分验证。请勿仅凭备用读数设置低转速曲线。
@@ -56,7 +58,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 2. 备份 `%LOCALAPPDATA%\Omen8F06Hub`。AXION 在新配置缺失时会读取对应的旧版灯效和预设，原文件保留。新旧版本不能同时控扇。
 3. 首次迁移后，高级模式、启动负压、游戏自动锁键和本地 HTTP 接口均关闭。重新确认高级模式前，请先核对原有调校与自动化设置。
 
-实机配置、模拟配置和日志分别保存在 `%LOCALAPPDATA%\AXION\Profiles\HP-8F06` 下的 `config.json`、`simulation.json` 和 `logs\`。卸载会保留这些文件。
+实机配置、模拟配置和日志按主板独立保存在 `%LOCALAPPDATA%\AXION\Profiles\HP-<BoardId>`（如 `HP-8F06`、`HP-8D41`）下的 `config.json`、`simulation.json` 和 `logs\`，绝不跨机型混用。卸载会保留这些文件。
 
 ## 构建与验证
 
@@ -79,7 +81,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 ## 验证范围与问题反馈
 
-当前版本包含 27 组自检和 WPF 页面渲染检查。此前在上述参考机上，风扇控制逻辑的一轮强冷实测达到 4991 / 5049 RPM，恢复自动后回落到 3098 / 3062 RPM。起转期间曾短暂读到双扇均为 0 RPM。`1.1.1` 起已新增 90 秒 `GM1A` 主动续期租约（应对 `8F06` 固件 120 秒看门狗超时）、开启强冷时立即重申接管，以及「设置 → 软件更新」在线检查与 SHA-256 校验更新入口。单轮实测无法排除偶发故障，手动曲线、过热保护和异常恢复仍需更多实机验证。
+当前版本包含 28 组自动化自检（含多主板 `8F06`/`8D41` 护栏、Darfon `0D62:54BF` 单键键盘 HID 构帧、无驱 CPU 遥测、自定义预设增删与分机型更新路由）和 WPF 页面渲染检查。`1.3.0` 新增 `8D41`（HP OMEN MAX 16 2025）完整多主板支持（`15–160 W` PL1/PL2、`95–240 W` TPP、`6000 RPM` 风扇、Win11 Power Overlay、纯核显启动兜底、基础版大师模式功耗面板、双路独立灯光控制）及分机型更新通道路由。单轮实测无法排除偶发故障，手动曲线、过热保护和异常恢复仍需更多实机验证。
 
 如需反馈，请附上版本号、主板型号、BIOS 版本、供电状态、当前档位、复现步骤以及目标和实测 RPM。日志请仅截取相关片段，并隐去用户名、路径、序列号及其他个人信息。若风扇持续无响应或温度异常，优先停止高负载，不要为复现问题反复施加负载。
 

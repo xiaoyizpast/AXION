@@ -130,14 +130,21 @@ namespace AXION.Hardware
         public static bool ValidatePowerLimits(int pl1W, int pl2W, int tppW,
             out int safePl1, out int safePl2, out int safeTpp, out string warning)
         {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
+            int pl1Max = bp != null ? bp.Pl1MaxW : HardwareConstants.Pl1MaxW;
+            int pl2Max = bp != null ? bp.Pl2MaxW : HardwareConstants.Pl2MaxW;
+            int tppMin = bp != null ? bp.TppMinW : HardwareConstants.TppMinW;
+            int tppMax = bp != null ? bp.TppMaxW : HardwareConstants.TppMaxW;
+
             List<string> notes = new List<string>();
-            safePl1 = Clamp(pl1W, HardwareConstants.Pl1MinW, HardwareConstants.Pl1MaxW);
+            safePl1 = Clamp(pl1W, pl1Min, pl1Max);
             if (safePl1 != pl1W) notes.Add(string.Format("PL1({0}W) 超界已钳位至 {1}W", pl1W, safePl1));
 
-            safePl2 = Clamp(pl2W, safePl1, HardwareConstants.Pl2MaxW);
-            if (safePl2 != pl2W) notes.Add(string.Format("PL2({0}W) 已调整至 {1}W (需 >= PL1 且 <= {2}W)", pl2W, safePl2, HardwareConstants.Pl2MaxW));
+            safePl2 = Clamp(pl2W, safePl1, pl2Max);
+            if (safePl2 != pl2W) notes.Add(string.Format("PL2({0}W) 已调整至 {1}W (需 >= PL1 且 <= {2}W)", pl2W, safePl2, pl2Max));
 
-            safeTpp = Clamp(tppW, HardwareConstants.TppMinW, HardwareConstants.TppMaxW);
+            safeTpp = Clamp(tppW, tppMin, tppMax);
             if (safeTpp != tppW) notes.Add(string.Format("TPP({0}W) 超界已钳位至 {1}W", tppW, safeTpp));
 
             // 严禁将 0xFF 哨兵当作数值下发
@@ -164,22 +171,27 @@ namespace AXION.Hardware
 
         private static int NormalizeFan(int raw, string label, List<string> notes)
         {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int minSpd = bp != null ? bp.FanMinNonZero100Rpm : HardwareConstants.FanMinNonZero100Rpm;
+            int maxSpd = bp != null ? bp.FanMaxSafe100Rpm : HardwareConstants.FanMaxSafe100Rpm;
+            string boardId = bp != null ? bp.BoardId : HardwareConstants.ExpectedBoardId;
+
             if (raw <= 0)
             {
                 if (raw < 0) notes.Add(string.Format("{0} 风扇负值({1})已拦截并归零自动", label, raw));
                 return 0;
             }
-            if (raw < HardwareConstants.FanMinNonZero100Rpm)
+            if (raw < minSpd)
             {
-                notes.Add(string.Format("{0} 风扇({1}00 RPM)低于安全起转下限，已提升至 {2}00 RPM",
-                    label, raw, HardwareConstants.FanMinNonZero100Rpm));
-                return HardwareConstants.FanMinNonZero100Rpm;
+                notes.Add(string.Format("{0} 风扇({1}00 RPM)低于 {2} 安全起转下限，已提升至 {3}00 RPM",
+                    label, raw, boardId, minSpd));
+                return minSpd;
             }
-            if (raw > HardwareConstants.FanMaxSafe100Rpm)
+            if (raw > maxSpd)
             {
-                notes.Add(string.Format("{0} 风扇({1}00 RPM)超出 8F06 上限，已钳位至 {2}00 RPM",
-                    label, raw, HardwareConstants.FanMaxSafe100Rpm));
-                return HardwareConstants.FanMaxSafe100Rpm;
+                notes.Add(string.Format("{0} 风扇({1}00 RPM)超出 {2} 上限，已钳位至 {3}00 RPM",
+                    label, raw, boardId, maxSpd));
+                return maxSpd;
             }
             return raw;
         }
@@ -240,12 +252,19 @@ namespace AXION.Hardware
 
         public static bool ValidateGraphicsModeTarget(GraphicsMode mode, out string error)
         {
+            BoardProfile bp = BoardProfileRegistry.Active;
             if (mode == GraphicsMode.Hybrid || mode == GraphicsMode.Discrete || mode == GraphicsMode.UmaOnly)
             {
                 error = null;
                 return true;
             }
-            error = "8F06 BIOS 仅支持 Hybrid(0)、Discrete(1) 与 UMAMode(3)，不支持 Advanced Optimus(2) 热切换";
+            if (mode == GraphicsMode.Optimus_UnsupportedOn8F06 && bp != null && bp.SupportsAdvancedOptimus)
+            {
+                error = null;
+                return true;
+            }
+            string boardId = bp != null ? bp.BoardId : HardwareConstants.ExpectedBoardId;
+            error = boardId + " BIOS 仅支持 Hybrid(0)、Discrete(1) 与 UMAMode(3)，不支持 Advanced Optimus(2) 热切换";
             return false;
         }
 
@@ -260,6 +279,12 @@ namespace AXION.Hardware
         public static bool CheckCleanCreekPreconditions(TelemetrySnapshot snap, out List<string> failures)
         {
             failures = new List<string>();
+            BoardProfile bp = BoardProfileRegistry.Active;
+            if (bp != null && !bp.CleanCreekWriteAllowed)
+            {
+                failures.Add(string.Format("{0} 逆转除尘写入参数尚未完成实机验证，当前版本已锁定禁止写入", bp.BoardId));
+                return false;
+            }
             if (snap == null)
             {
                 failures.Add("未获取到实时遥测数据");

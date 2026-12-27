@@ -246,30 +246,39 @@ namespace AXION.Models
 
         public static List<FanCurvePoint> CreateDefaultCustomCurve(bool isGpu)
         {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int maxSpd = bp != null ? bp.FanMaxSafe100Rpm : FanMaxSafe100Rpm;
+            int minSpd = bp != null ? bp.FanMinNonZero100Rpm : FanMinNonZero100Rpm;
+            int s1 = Math.Max(minSpd, 17);
+            int s2 = Math.Max(s1 + 2, 24);
+            int s3 = Math.Max(s2 + 2, 28);
+            int s4 = Math.Max(s3 + 4, 34);
+            int s5 = Math.Max(s4 + 4, (maxSpd >= 60) ? 46 : 42);
+            int s6 = Math.Max(s5 + 4, (maxSpd >= 60) ? 54 : 50);
             if (isGpu)
             {
                 return new List<FanCurvePoint>
                 {
                     new FanCurvePoint(45, 0),
-                    new FanCurvePoint(55, 17),
-                    new FanCurvePoint(62, 24),
-                    new FanCurvePoint(68, 28),
-                    new FanCurvePoint(74, 34),
-                    new FanCurvePoint(80, 42),
-                    new FanCurvePoint(85, 50),
-                    new FanCurvePoint(90, 54)
+                    new FanCurvePoint(55, s1),
+                    new FanCurvePoint(62, s2),
+                    new FanCurvePoint(68, s3),
+                    new FanCurvePoint(74, s4),
+                    new FanCurvePoint(80, s5),
+                    new FanCurvePoint(85, s6),
+                    new FanCurvePoint(90, maxSpd)
                 };
             }
             return new List<FanCurvePoint>
             {
                 new FanCurvePoint(50, 0),
-                new FanCurvePoint(60, 17),
-                new FanCurvePoint(68, 24),
-                new FanCurvePoint(74, 28),
-                new FanCurvePoint(80, 34),
-                new FanCurvePoint(86, 42),
-                new FanCurvePoint(92, 50),
-                new FanCurvePoint(98, 54)
+                new FanCurvePoint(60, s1),
+                new FanCurvePoint(68, s2),
+                new FanCurvePoint(74, s3),
+                new FanCurvePoint(80, s4),
+                new FanCurvePoint(86, s5),
+                new FanCurvePoint(92, s6),
+                new FanCurvePoint(98, maxSpd)
             };
         }
 
@@ -285,6 +294,7 @@ namespace AXION.Models
         {
             if (mode == GraphicsMode.Hybrid) return "混合模式 (Hybrid · 0)";
             if (mode == GraphicsMode.Discrete) return "独显直连 (Discrete · 1)";
+            if (mode == GraphicsMode.Optimus_UnsupportedOn8F06) return "动态独显直连 (Advanced Optimus · 2)";
             if (mode == GraphicsMode.UmaOnly) return "纯核显模式 (UMAMode · 3)";
             return string.Format("未知 ({0})", (int)mode);
         }

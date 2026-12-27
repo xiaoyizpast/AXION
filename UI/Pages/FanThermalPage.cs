@@ -114,15 +114,18 @@ namespace AXION.UI.Pages
             root.Children.Add(_feedback);
 
             // 可折叠手动定速卡片
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int fanMinRpm = bp.FanMinNonZero100Rpm * 100;
+            int fanMaxRpm = bp.FanMaxSafe100Rpm * 100;
             StackPanel manStack = new StackPanel();
-            _manualCpuSlider = UiFactory.CreateSlider(0, HardwareConstants.FanMaxSafe100Rpm, p.ManualFanCpu100Rpm, 1);
-            _manualGpuSlider = UiFactory.CreateSlider(0, HardwareConstants.FanMaxSafe100Rpm, p.ManualFanGpu100Rpm, 1);
+            _manualCpuSlider = UiFactory.CreateSlider(0, bp.FanMaxSafe100Rpm, Math.Min(bp.FanMaxSafe100Rpm, p.ManualFanCpu100Rpm), 1);
+            _manualGpuSlider = UiFactory.CreateSlider(0, bp.FanMaxSafe100Rpm, Math.Min(bp.FanMaxSafe100Rpm, p.ManualFanGpu100Rpm), 1);
             _manualCpuText = new TextBlock { Text = FormatRpm(p.ManualFanCpu100Rpm), FontSize = 12.5, Foreground = UiFactory.TextPrimary };
             _manualGpuText = new TextBlock { Text = FormatRpm(p.ManualFanGpu100Rpm), FontSize = 12.5, Foreground = UiFactory.TextPrimary };
             _manualCpuSlider.ValueChanged += delegate { _manualCpuText.Text = FormatRpm((int)_manualCpuSlider.Value); };
             _manualGpuSlider.ValueChanged += delegate { _manualGpuText.Text = FormatRpm((int)_manualGpuSlider.Value); };
-            manStack.Children.Add(MakeSliderRow("CPU 固定转速 (0=自动，1500–5400 RPM)", _manualCpuSlider, _manualCpuText));
-            manStack.Children.Add(MakeSliderRow("GPU 固定转速 (0=自动，1500–5400 RPM)", _manualGpuSlider, _manualGpuText));
+            manStack.Children.Add(MakeSliderRow(string.Format("CPU 固定转速 (0=自动，{0}–{1} RPM)", fanMinRpm, fanMaxRpm), _manualCpuSlider, _manualCpuText));
+            manStack.Children.Add(MakeSliderRow(string.Format("GPU 固定转速 (0=自动，{0}–{1} RPM)", fanMinRpm, fanMaxRpm), _manualGpuSlider, _manualGpuText));
             var applyManual=UiFactory.CreatePrimaryButton("应用手动转速",OnApplyFanMode);
             applyManual.HorizontalAlignment=HorizontalAlignment.Right;
             applyManual.Margin=new Thickness(0,8,0,0);
@@ -152,7 +155,7 @@ namespace AXION.UI.Pages
             curveBox.Children.Add(UiFactory.CreateCardHeader("\uE70F", "自定义曲线", _curveTargetCombo));
             curveBox.Children.Add(new TextBlock
             {
-                Text = "拖动节点调节目标转速，虚线表示当前温度。转速随温度升高，最高 5400 RPM。",
+                Text = string.Format("拖动节点调节目标转速，虚线表示当前温度。转速随温度升高，最高 {0} RPM。", fanMaxRpm),
                 FontSize = 12,
                 Foreground = UiFactory.TextMuted,
                 Margin = new Thickness(0, -4, 0, 10)
@@ -175,7 +178,7 @@ namespace AXION.UI.Pages
                 _coord.Config.CustomGpuFanCurve = HardwareConstants.CreateDefaultCustomCurve(true);
                 _curveEditor.SetPoints(_editingGpuCurve ? _coord.Config.CustomGpuFanCurve : _coord.Config.CustomCpuFanCurve);
                 _coord.SaveConfigQuiet();
-                if (_toast != null) _toast("已恢复 8F06 默认安全曲线", AlertSeverity.Info);
+                if (_toast != null) _toast("已恢复 " + bp.BoardId + " 默认安全曲线", AlertSeverity.Info);
             });
             resetBtn.Margin = new Thickness(0, 0, 8, 0);
             Button useCustomBtn = UiFactory.CreatePrimaryButton("启用自定义曲线", delegate
@@ -207,9 +210,9 @@ namespace AXION.UI.Pages
             root.Children.Add(optGrid);
 
             StackPanel irRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _irThreshSlider = UiFactory.CreateSlider(HardwareConstants.IrThrottleMinC, HardwareConstants.IrThrottleMaxC, _coord.Config.IrThrottleThresholdC, 1);
+            _irThreshSlider = UiFactory.CreateSlider(bp.IrThrottleMinC, bp.IrThrottleMaxC, Math.Max(bp.IrThrottleMinC, Math.Min(bp.IrThrottleMaxC, _coord.Config.IrThrottleThresholdC)), 1);
             _irThreshSlider.Width = 140;
-            _irThreshText = new TextBlock { Text = _coord.Config.IrThrottleThresholdC + " °C", FontSize = 12.5, Foreground = UiFactory.TextPrimary, Width = 42, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 12, 0) };
+            _irThreshText = new TextBlock { Text = ((int)_irThreshSlider.Value) + " °C", FontSize = 12.5, Foreground = UiFactory.TextPrimary, Width = 42, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 12, 0) };
             _irThreshSlider.ValueChanged += delegate
             {
                 int v = (int)_irThreshSlider.Value;
@@ -220,7 +223,8 @@ namespace AXION.UI.Pages
             irRight.Children.Add(_irThreshSlider);
             irRight.Children.Add(_irThreshText);
             irRight.Children.Add(_irPl1Toggle);
-            root.Children.Add(UiFactory.CreateSettingRowCard("\uEA18", "机身过热时降低 PL1", "可选舒适限额：超阈值 (42–54°C) 每 30s 临时降 5W（最多 -25W），关闭或降温后恢复，触发时会写入日志并提示", irRight));
+            root.Children.Add(UiFactory.CreateSettingRowCard("\uEA18", "机身过热时降低 PL1",
+                string.Format("可选舒适限额：超阈值 ({0}–{1}°C) 每 30s 临时降 5W（最多 -25W），关闭或降温后恢复，触发时会写入日志并提示", bp.IrThrottleMinC, bp.IrThrottleMaxC), irRight));
 
             // 4. CleanCreek 30 秒双扇逆转除尘
             StackPanel cleanBox = new StackPanel();

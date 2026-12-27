@@ -80,10 +80,11 @@ namespace AXION.Services
 
                 if (_thermalOverrideActive)
                 {
+                    BoardProfile bp = BoardProfileRegistry.Active;
                     res.ThermalOverrideActive = true;
                     res.ShouldUseBiosAuto = false;
-                    res.TargetCpu100Rpm = HardwareConstants.FanEmergencyCpu100Rpm;
-                    res.TargetGpu100Rpm = HardwareConstants.FanEmergencyGpu100Rpm;
+                    res.TargetCpu100Rpm = bp != null ? bp.FanEmergencyCpu100Rpm : HardwareConstants.FanEmergencyCpu100Rpm;
+                    res.TargetGpu100Rpm = bp != null ? bp.FanEmergencyGpu100Rpm : HardwareConstants.FanEmergencyGpu100Rpm;
                     res.FilteredCpuTemp = rawCpuTemp;
                     res.FilteredGpuTemp = rawGpuTemp;
                     _lastAppliedCpu100 = res.TargetCpu100Rpm;

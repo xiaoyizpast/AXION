@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "boardId": "8D41",
+  "status": "experimental",
+  "marketingName": "HP OMEN MAX 16 2025 (16-ah0xxx)",
+  "referenceSku": "B90CPPA#AB2",
+  "referenceBios": "F.24",
+  "referenceBiosDate": "2026-09-02",
+  "referenceEc": "38.46",
+  "cpuVendor": "Intel",
+  "cpuModelHint": "Intel(R) Core(TM) Ultra 9 275HX",
+  "cpuTopology": {
+    "cpuidSignature": "BFEBFBFF000C0662",
+    "physicalCores": 24,
+    "logicalProcessors": 24,
+    "pCores": 8,
+    "eCores": 16,
+    "baseClockMhz": 2700,
+    "l2CacheKb": 40960,
+    "l3CacheKb": 36864,
+    "isHybrid": true
+  },
+  "gpu": {
+    "detectionMode": "nvml_dynamic",
+    "referenceModel": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "pciDeviceId": "0x2F5810DE",
+    "pciSubSystemId": "0x8D41103C",
+    "vbiosVersion": "98.05.31.00.37",
+    "vramMb": 12227,
+    "fallbackBaseTgpW": 80,
+    "fallbackMaxTgpW": 140,
+    "nvmlSlowdownTempC": 99,
+    "nvmlShutdownTempC": 102,
+    "nvmlClockOffsetReadable": true,
+    "coreOffsetMinMhz": -200,
+    "coreOffsetMaxMhz": 200,
+    "memOffsetMinMhz": -200,
+    "memOffsetMaxMhz": 400
+  },
+  "displays": {
+    "internalPanel": "MONITOR\\BOE0CD1",
+    "internalResolution": "2560x1600",
+    "internalSupportedHz": [48, 60, 75, 100, 120, 240]
+  },
+  "mux": {
+    "supportedModes": [0, 1, 2, 3],
+    "observedDefaultMode": 2,
+    "supportsAdvancedOptimus": true
+  },
+  "powerLimits": {
+    "source": "OMEN Gaming Hub UI screenshot + GM2A readback",
+    "pl1MinW": 15,
+    "pl1MaxW": 160,
+    "pl2MinW": 15,
+    "pl2MaxW": 160,
+    "tppMinW": 95,
+    "tppMaxW": 240,
+    "pl4MinW": 169,
+    "pl4MaxW": 240,
+    "iccMaxMinA": 200,
+    "iccMaxMaxA": 300,
+    "smartPerfBoostMinW": 0,
+    "smartPerfBoostMaxW": 50,
+    "maxBatteryDrainMinPct": 10,
+    "maxBatteryDrainMaxPct": 40,
+    "irThrottleMinC": 45,
+    "irThrottleMaxC": 60,
+    "loadLineLevels": 3,
+    "observedGM2A": {
+      "rtmpC": 67,
+      "ofptW": 0,
+      "osptPl2W": 60,
+      "osplPl1W": 60,
+      "atppW": 95
+    },
+    "powerPlanStrategy": "win11_power_overlay",
+    "availableClassicPlans": ["381b4222-f694-41f0-9685-ff5bb260df2e"]
+  },
+  "thermalAndFans": {
+    "fanCount": 2,
+    "fanMinNonZero100Rpm": 19,
+    "fanMaxSafe100Rpm": 60,
+    "fanMaxRpmReportedByOwner": 6000,
+    "supportsFanQueryGM11": true,
+    "supportsFanQueryGM2D": false,
+    "gm10RawHex": "02 00 00 00",
+    "gm11Fan0SampleHex": "24 34 09 60",
+    "gm11Fan1SampleHex": "4C 37 0A 50",
+    "gm28ThermalPolicyVer": 74,
+    "gm28DesignHexHead": "4A 01 32 01 13 D1 01 0D 5F 13 0F 01 00 00 00 00",
+    "irTempSensorValid": true,
+    "supportsMaxFanGM26": true,
+    "cleanCreek": {
+      "supported": true,
+      "gm2cMaskHex": "0x03",
+      "gm2cByte0Hex": "0x21",
+      "writeVerified": false
+    }
+  },
+  "oghUiModes": ["节能", "平衡", "狂暴", "大师"],
+  "thermalModes": {
+    "status": "pending_live_verification",
+    "candidates": {
+      "balanced_L2": "0x30",
+      "performance_L7": "0x31",
+      "unleashed_L8": "0x04"
+    }
+  },
+  "lighting": {
+    "type": "per_key_rgb_and_light_bar",
+    "wmiLM01Hex": "0x01",
+    "wmiLM02Readable": true,
+    "wmiLM04Hex": "0xE4",
+    "hasPerKeyRgb": true,
+    "hasChassisLightBar": true,
+    "wmiControlsChassisLightBarOnly": true,
+    "perKeyKeyboardHid": "USB\\VID_0D62&PID_54BF (Darfon MI_03)",
+    "usbHidController": "USB\\VID_0D62&PID_54BF",
+    "virtualLightingDevice": "ROOT\\OMENLIGHTING"
+  },
+  "hotkeys": {
+    "fnPerformanceShortcut": "Fn + P",
+    "omenKeyEventId": null,
+    "omenKeyEventData": null
+  },
+  "pawnIoModules": {
+    "pawnIoInstalledOnSampleHost": true,
+    "msr": "IntelMSR.bin",
+    "smu": null
+  },
+  "verification": {
+    "readOnlyVerified": true,
+    "writeVerified": false,
+    "pendingChecks": [
+      "Collect IntelMSR.bin read-only dump (TjMax, 0x610 PL1/PL2 Lock, 0x194 OC_Lock, 0x771/0x774 HWP)",
+      "Capture OMEN key hpqBEvnt eventId/eventData",
+      "Verify GM1A mode bytes (Eco/Balanced/Performance/Unleashed) and 120s watchdog timeout",
+      "Verify GM2E minimum non-bouncing RPM and 6000 RPM max boost",
+      "Verify CleanCreek reverse fan speed bytes before enabling",
+      "Capture USB HID protocol for per-key RGB and light bar (VID_03F0&PID_01C5)"
+    ]
+  }
+}

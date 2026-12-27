@@ -59,12 +59,17 @@ namespace AXION.UI.Pages
             // ─── Section 1: CPU 与功耗控制 ──────────────────────────────
             root.Children.Add(UiFactory.CreateSectionHeader("\uE950", "CPU 与功耗控制"));
 
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int pl1Min = bp.Pl1MinW, pl1Max = bp.Pl1MaxW;
+            int pl2Min = bp.Pl2MinW, pl2Max = bp.Pl2MaxW;
+            int tppMin = bp.TppMinW, tppMax = bp.TppMaxW;
+
             // 底层模式行
             StackPanel modeRight = new StackPanel { Orientation = Orientation.Horizontal };
             _modeCombo = new ComboBox { Width = 240, Margin = new Thickness(0, 0, 8, 0) };
             _modeCombo.Items.Add(new ComboBoxItem { Content = "L2 平衡 (0x30 · 固件默认 TGP)", Tag = (byte)ThermalMode.Balanced_L2 });
             _modeCombo.Items.Add(new ComboBoxItem { Content = "L7 狂暴 (0x31 · 动态增强 TGP)", Tag = (byte)ThermalMode.Performance_L7 });
-            _modeCombo.Items.Add(new ComboBoxItem { Content = "L8 大师 (0x04 · 105W + 102W TPP)", Tag = (byte)ThermalMode.Unleashed_L8 });
+            _modeCombo.Items.Add(new ComboBoxItem { Content = string.Format("L8 大师 (0x04 · {0}W + {1}W TPP)", pl1Max, tppMax), Tag = (byte)ThermalMode.Unleashed_L8 });
             SelectMode(p.ThermalModeByte);
             modeRight.Children.Add(_modeCombo);
             modeRight.Children.Add(UiFactory.CreateSecondaryButton("应用模式", OnApplyMode));
@@ -73,12 +78,12 @@ namespace AXION.UI.Pages
 
             // 2 列功耗墙卡片 (PL1 / PL2 / TPP / 应用按钮)
             Grid pwrGrid = MakeTwoCol();
-            _pl1Slider = UiFactory.CreateSlider(HardwareConstants.Pl1MinW, HardwareConstants.Pl1MaxW, p.CpuPl1W, 1);
-            _pl2Slider = UiFactory.CreateSlider(HardwareConstants.Pl2MinW, HardwareConstants.Pl2MaxW, p.CpuPl2W, 1);
-            _tppSlider = UiFactory.CreateSlider(HardwareConstants.TppMinW, HardwareConstants.TppMaxW, p.TppW, 1);
-            _pl1Text = MakeVal(p.CpuPl1W + " W");
-            _pl2Text = MakeVal(p.CpuPl2W + " W");
-            _tppText = MakeVal(p.TppW + " W");
+            _pl1Slider = UiFactory.CreateSlider(pl1Min, pl1Max, Math.Max(pl1Min, Math.Min(pl1Max, p.CpuPl1W)), 1);
+            _pl2Slider = UiFactory.CreateSlider(pl2Min, pl2Max, Math.Max(pl2Min, Math.Min(pl2Max, p.CpuPl2W)), 1);
+            _tppSlider = UiFactory.CreateSlider(tppMin, tppMax, Math.Max(tppMin, Math.Min(tppMax, p.TppW)), 1);
+            _pl1Text = MakeVal((int)_pl1Slider.Value + " W");
+            _pl2Text = MakeVal((int)_pl2Slider.Value + " W");
+            _tppText = MakeVal((int)_tppSlider.Value + " W");
 
             _pl1Slider.ValueChanged += delegate
             {
@@ -89,14 +94,14 @@ namespace AXION.UI.Pages
             _pl2Slider.ValueChanged += delegate { _pl2Text.Text = ((int)_pl2Slider.Value) + " W"; };
             _tppSlider.ValueChanged += delegate { _tppText.Text = ((int)_tppSlider.Value) + " W"; };
 
-            Border cPl1 = MakeSliderCard("\uE945", "CPU 持续功耗 · PL1", "范围 15–105 W", _pl1Slider, _pl1Text, new Thickness(0, 0, 6, 10));
-            Border cPl2 = MakeSliderCard("\uE945", "CPU 峰值功耗 · PL2", "需 ≥ PL1 且 ≤ 105 W", _pl2Slider, _pl2Text, new Thickness(6, 0, 0, 10));
+            Border cPl1 = MakeSliderCard("\uE945", "CPU 持续功耗 · PL1", string.Format("范围 {0}–{1} W", pl1Min, pl1Max), _pl1Slider, _pl1Text, new Thickness(0, 0, 6, 10));
+            Border cPl2 = MakeSliderCard("\uE945", "CPU 峰值功耗 · PL2", string.Format("需 ≥ PL1 且 ≤ {0} W", pl2Max), _pl2Slider, _pl2Text, new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cPl1, 0); Grid.SetColumn(cPl2, 1);
             pwrGrid.Children.Add(cPl1); pwrGrid.Children.Add(cPl2);
             root.Children.Add(pwrGrid);
 
             Grid pwrGrid2 = MakeTwoCol();
-            Border cTpp = MakeSliderCard("\uE7F4", "整机功耗预算 · TPP", "仅 L7 / L8 生效 · 60–102 W", _tppSlider, _tppText, new Thickness(0, 0, 6, 10));
+            Border cTpp = MakeSliderCard("\uE7F4", "整机功耗预算 · TPP", string.Format("仅 L7 / L8 生效 · {0}–{1} W", tppMin, tppMax), _tppSlider, _tppText, new Thickness(0, 0, 6, 10));
             Border cApply = UiFactory.CreateSettingRowCard("\uE73E", "保存功耗限制",
                 "修改当前预设的 PL1、PL2 和 TPP", UiFactory.CreatePrimaryButton("应用限制", OnApplyPower), new Thickness(6, 0, 0, 10));
             Grid.SetColumn(cTpp, 0); Grid.SetColumn(cApply, 1);
@@ -142,8 +147,9 @@ namespace AXION.UI.Pages
             sysOptGrid.Children.Add(cPlan); sysOptGrid.Children.Add(cEco);
             root.Children.Add(sysOptGrid);
 
-            // ─── Section 2: 9955HX AMD CPPC 精准安全限频 ────────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE9D9", "处理器频率与能效 · AMD CPPC"));
+            // ─── Section 2: AMD CPPC 精准安全限频（Intel 平台自动只读锁定） ─────
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE9D9",
+                bp.SupportsAmdCppc ? "处理器频率与能效 · AMD CPPC" : "处理器频率与能效 · Intel HWP（由电源模式协同控制）"));
 
             _cppcToggle = UiFactory.CreateToggle("", p.CppcLimitEnabled);
             StackPanel cppcBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -157,16 +163,20 @@ namespace AXION.UI.Pages
             });
             rstCppc.Margin = new Thickness(12, 0, 8, 0);
             cppcBtns.Children.Add(rstCppc);
-            cppcBtns.Children.Add(UiFactory.CreatePrimaryButton("应用", delegate
+            Button applyCppcBtn = UiFactory.CreatePrimaryButton("应用", delegate
             {
                 Notify(_coord.ApplyCppcOnly(_cppcToggle.IsChecked == true, HardwareConstants.CppcLowestPerf, (int)_cppcMaxSlider.Value, (int)_cppcEppSlider.Value));
-            }));
+            });
+            cppcBtns.Children.Add(applyCppcBtn);
+            cppcBtns.IsEnabled = bp.SupportsAmdCppc;
             root.Children.Add(UiFactory.CreateSettingRowCard("\uEC4A", "启用 CPPC 频率上限与能效偏好",
-                "调整频率上限与性能偏好，频率为估算值", cppcBtns));
+                bp.SupportsAmdCppc ? "调整频率上限与性能偏好，频率为估算值" : ("当前为 " + bp.CpuModelHint + "，不使用 AMD CPPC 写入；请通过上方功耗墙与 Windows 电源模式调节"), cppcBtns));
 
             Grid cppcGrid = MakeTwoCol();
             _cppcMaxSlider = UiFactory.CreateSlider(HardwareConstants.CppcLowestNonlinearPerf, HardwareConstants.CppcHighestPerf, p.CppcMaxPerf, 1);
             _cppcEppSlider = UiFactory.CreateSlider(0, 255, p.CppcEpp, 1);
+            _cppcMaxSlider.IsEnabled = bp.SupportsAmdCppc;
+            _cppcEppSlider.IsEnabled = bp.SupportsAmdCppc;
             _cppcMaxText = MakeVal(FormatCppc(p.CppcMaxPerf));
             _cppcEppText = MakeVal(p.CppcEpp.ToString());
             _cppcMaxSlider.ValueChanged += delegate { _cppcMaxText.Text = FormatCppc((int)_cppcMaxSlider.Value); };
@@ -178,11 +188,12 @@ namespace AXION.UI.Pages
             cppcGrid.Children.Add(cMax); cppcGrid.Children.Add(cEpp);
             root.Children.Add(cppcGrid);
 
-            // ─── Section 3: 9955HX SMU Curve Optimizer 降压 ─────────────
-            root.Children.Add(UiFactory.CreateSectionHeader("\uE9E9", "电压调节 · Curve Optimizer"));
+            // ─── Section 3: AMD SMU Curve Optimizer 降压（Intel 平台禁用） ─────
+            root.Children.Add(UiFactory.CreateSectionHeader("\uE9E9",
+                bp.SupportsAmdCurveOptimizer ? "电压调节 · Curve Optimizer" : "电压调节 · AMD 专属（当前 Intel 平台不可用）"));
 
             CurveOptimizerConfig coCfg = _coord.Config.CurveOptimizer;
-            StackPanel coStack = new StackPanel();
+            StackPanel coStack = new StackPanel { IsEnabled = bp.SupportsAmdCurveOptimizer };
             WrapPanel coFlags = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
             _coEnableToggle = UiFactory.CreateToggle("启用电压偏移", coCfg.Enabled);
             _coEnableToggle.Margin = new Thickness(0, 0, 22, 6);

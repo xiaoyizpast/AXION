@@ -33,7 +33,8 @@ namespace AXION.UI.Controls
         private const double PadBottom = 30;
         private const double MinTemp = 30.0;
         private const double MaxTemp = 100.0;
-        private const double MaxSpeed100 = HardwareConstants.FanMaxSafe100Rpm; // 54
+        private static int MaxSpeed100Int { get { return BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.FanMaxSafe100Rpm : HardwareConstants.FanMaxSafe100Rpm; } }
+        private static double MaxSpeed100 { get { return MaxSpeed100Int; } }
 
         public SolidColorBrush Accent = Graphite.Red;
         public event Action<List<FanCurvePoint>> CurveEdited;
@@ -132,7 +133,7 @@ namespace AXION.UI.Controls
             newTemp = Math.Max(minT, Math.Min(maxT, newTemp));
 
             int minS = (_dragIndex == 0) ? 0 : _points[_dragIndex - 1].Speed100Rpm;
-            int maxS = (_dragIndex == _points.Count - 1) ? HardwareConstants.FanMaxSafe100Rpm : _points[_dragIndex + 1].Speed100Rpm;
+            int maxS = (_dragIndex == _points.Count - 1) ? MaxSpeed100Int : _points[_dragIndex + 1].Speed100Rpm;
             newSpeed = ConfigStore.SanitizeFanSpeed(Math.Max(minS, Math.Min(maxS, newSpeed)));
 
             _points[_dragIndex].TempC = newTemp;
@@ -172,7 +173,8 @@ namespace AXION.UI.Controls
 
             Brush gridBrush = UiFactory.FreezeAlphaBrush(26, 255, 255, 255);
 
-            int[] rpmTicks = new int[] { 0, 18, 36, 54 };
+            int maxTick = MaxSpeed100Int;
+            int[] rpmTicks = (maxTick >= 60) ? new int[] { 0, 20, 40, 60 } : new int[] { 0, 18, 36, 54 };
             for (int i = 0; i < rpmTicks.Length; i++)
             {
                 Point p = DataToCanvas(MinTemp, rpmTicks[i]);

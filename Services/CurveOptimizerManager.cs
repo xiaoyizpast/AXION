@@ -49,6 +49,8 @@ namespace AXION.Services
 
         public HardwareOpResult ApplyStartupIfAllowed(CurveOptimizerConfig cfg, bool simulated)
         {
+            if (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsAmdCurveOptimizer)
+                return HardwareOpResult.Ok("当前平台不使用 AMD Curve Optimizer", simulated);
             if (cfg == null || !cfg.Enabled || !cfg.ApplyOnStartup)
                 return HardwareOpResult.Ok("开机自动 CO 未启用（安全默认）", simulated);
 
@@ -61,6 +63,8 @@ namespace AXION.Services
 
         public HardwareOpResult ApplyConfig(CurveOptimizerConfig cfg, bool simulated)
         {
+            if (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsAmdCurveOptimizer)
+                return HardwareOpResult.Fail("当前 Intel 平台不支持 AMD Curve Optimizer (SMU 降压)");
             if (cfg == null) return HardwareOpResult.Fail("CO 配置为空");
 
             if (!cfg.Enabled)
@@ -120,6 +124,12 @@ namespace AXION.Services
 
         public HardwareOpResult ResetToZero(bool simulated)
         {
+            if (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsAmdCurveOptimizer)
+            {
+                ActiveAllCoreOffset = 0;
+                IsActive = false;
+                return HardwareOpResult.Ok("当前平台不使用 AMD Curve Optimizer", simulated);
+            }
             if (simulated)
             {
                 ActiveAllCoreOffset = 0;

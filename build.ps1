@@ -95,6 +95,8 @@ $argsList = @(
     '/optimize+',
     '/warn:4',
     "/resource:$root\DISCLAIMER.md,AXION.Disclaimer",
+    "/resource:$root\Profiles\HP-8F06.json,AXION.Profiles.HP-8F06.json",
+    "/resource:$root\Profiles\HP-8D41.json,AXION.Profiles.HP-8D41.json",
     "/resource:$assetsDir\mark.png,AXION.Mark.png",
     "/resource:$icoPath,AXION.Mark.ico",
     "/win32icon:$icoPath",

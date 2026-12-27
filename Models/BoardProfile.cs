@@ -1,0 +1,321 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace AXION.Models
+{
+    /// <summary>
+    /// 多机型硬件档案模型：将功耗上限、风扇转速边界、MUX 支持、Intel/AMD 差异与实验性写入护栏按主板 ID 解耦。
+    /// </summary>
+    public sealed class BoardProfile
+    {
+        public string BoardId { get; set; }
+        public string Status { get; set; }               // "verified" | "experimental"
+        public string DeviceLabel { get; set; }
+        public string DisplayName { get; set; }
+        public string PlatformCodename { get; set; }
+        public string CpuVendor { get; set; }            // "AMD" | "Intel"
+        public string CpuModelHint { get; set; }
+        public string GpuModelHint { get; set; }
+        public int GpuDefaultTgpW { get; set; }
+        public int GpuMaxTgpW { get; set; }
+
+        public int Pl1MinW { get; set; }
+        public int Pl1MaxW { get; set; }
+        public int Pl2MinW { get; set; }
+        public int Pl2MaxW { get; set; }
+        public int TppMinW { get; set; }
+        public int TppMaxW { get; set; }
+
+        public int FanMinNonZero100Rpm { get; set; }
+        public int FanMaxSafe100Rpm { get; set; }
+        public int FanBoostTarget100Rpm { get; set; }
+        public int FanEmergencyCpu100Rpm { get; set; }
+        public int FanEmergencyGpu100Rpm { get; set; }
+
+        public int IrThrottleMinC { get; set; }
+        public int IrThrottleMaxC { get; set; }
+        public int IrDefaultThresholdC { get; set; }
+
+        public bool SupportsAdvancedOptimus { get; set; }
+        public bool CleanCreekWriteAllowed { get; set; }
+        public bool SupportsAmdCppc { get; set; }
+        public bool SupportsAmdCurveOptimizer { get; set; }
+        public bool UsePowerOverlay { get; set; }
+        public bool HasPerKeyRgb { get; set; }
+        public bool HasChassisLightBar { get; set; }
+        public bool WmiControlsChassisLightBarOnly { get; set; }
+
+        public bool IsIntel { get { return string.Equals(CpuVendor, "Intel", StringComparison.OrdinalIgnoreCase); } }
+        public bool IsAmd { get { return !IsIntel; } }
+        public bool IsVerified { get { return string.Equals(Status, "verified", StringComparison.OrdinalIgnoreCase); } }
+        public bool IsExperimental { get { return !IsVerified; } }
+        public string StatusLabel { get { return IsVerified ? "已验证" : "实验性"; } }
+        public string SidebarBadge { get { return IsVerified ? BoardId : (BoardId + " · 实验性"); } }
+        public string LightingNavTitle { get { return WmiControlsChassisLightBarOnly ? "灯光控制" : "键盘灯光"; } }
+
+        public static BoardProfile CreateDefault8F06()
+        {
+            return new BoardProfile
+            {
+                BoardId = "8F06",
+                Status = "verified",
+                DeviceLabel = "OMEN 16",
+                DisplayName = "HP OMEN 16 (8F06)",
+                PlatformCodename = "Khalilah_FR_N22RX4X6",
+                CpuVendor = "AMD",
+                CpuModelHint = "AMD Ryzen 9 9955HX",
+                GpuModelHint = "NVIDIA GeForce Laptop GPU",
+                GpuDefaultTgpW = 80,
+                GpuMaxTgpW = 115,
+                Pl1MinW = 15,
+                Pl1MaxW = 105,
+                Pl2MinW = 15,
+                Pl2MaxW = 105,
+                TppMinW = 60,
+                TppMaxW = 102,
+                FanMinNonZero100Rpm = 15,
+                FanMaxSafe100Rpm = 54,
+                FanBoostTarget100Rpm = 50,
+                FanEmergencyCpu100Rpm = 50,
+                FanEmergencyGpu100Rpm = 52,
+                IrThrottleMinC = 42,
+                IrThrottleMaxC = 54,
+                IrDefaultThresholdC = 52,
+                SupportsAdvancedOptimus = false,
+                CleanCreekWriteAllowed = true,
+                SupportsAmdCppc = true,
+                SupportsAmdCurveOptimizer = true,
+                UsePowerOverlay = false,
+                HasPerKeyRgb = false,
+                HasChassisLightBar = false,
+                WmiControlsChassisLightBarOnly = false
+            };
+        }
+
+        public static BoardProfile CreateDefault8D41()
+        {
+            return new BoardProfile
+            {
+                BoardId = "8D41",
+                Status = "experimental",
+                DeviceLabel = "OMEN MAX 16",
+                DisplayName = "HP OMEN MAX 16 2025 (8D41)",
+                PlatformCodename = "OMEN_MAX_16_ah0xxx",
+                CpuVendor = "Intel",
+                CpuModelHint = "Intel Core Ultra 9 275HX",
+                GpuModelHint = "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+                GpuDefaultTgpW = 80,
+                GpuMaxTgpW = 140,
+                Pl1MinW = 15,
+                Pl1MaxW = 160,
+                Pl2MinW = 15,
+                Pl2MaxW = 160,
+                TppMinW = 95,
+                TppMaxW = 240,
+                FanMinNonZero100Rpm = 19,
+                FanMaxSafe100Rpm = 60,
+                FanBoostTarget100Rpm = 60,
+                FanEmergencyCpu100Rpm = 56,
+                FanEmergencyGpu100Rpm = 58,
+                IrThrottleMinC = 45,
+                IrThrottleMaxC = 60,
+                IrDefaultThresholdC = 55,
+                SupportsAdvancedOptimus = true,
+                CleanCreekWriteAllowed = false,
+                SupportsAmdCppc = false,
+                SupportsAmdCurveOptimizer = false,
+                UsePowerOverlay = true,
+                HasPerKeyRgb = true,
+                HasChassisLightBar = true,
+                WmiControlsChassisLightBarOnly = true
+            };
+        }
+    }
+
+    public static class BoardProfileRegistry
+    {
+        private static readonly object _lock = new object();
+        private static readonly Dictionary<string, BoardProfile> _profiles = new Dictionary<string, BoardProfile>(StringComparer.OrdinalIgnoreCase);
+        private static BoardProfile _active;
+        private static bool _pinnedForSimulation;
+
+        static BoardProfileRegistry()
+        {
+            BoardProfile p8f06 = BoardProfile.CreateDefault8F06();
+            BoardProfile p8d41 = BoardProfile.CreateDefault8D41();
+            ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8F06.json", p8f06);
+            ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8D41.json", p8d41);
+            _profiles[p8f06.BoardId] = p8f06;
+            _profiles[p8d41.BoardId] = p8d41;
+            _active = p8f06;
+        }
+
+        public static BoardProfile Active
+        {
+            get { lock (_lock) { return _active; } }
+        }
+
+        public static bool IsSupportedBoard(string boardId)
+        {
+            if (string.IsNullOrWhiteSpace(boardId)) return false;
+            lock (_lock) { return _profiles.ContainsKey(boardId.Trim()); }
+        }
+
+        public static BoardProfile GetByBoardId(string boardId)
+        {
+            if (string.IsNullOrWhiteSpace(boardId)) return null;
+            lock (_lock)
+            {
+                BoardProfile p;
+                return _profiles.TryGetValue(boardId.Trim(), out p) ? p : null;
+            }
+        }
+
+        public static bool IsPinnedForSimulation
+        {
+            get { lock (_lock) { return _pinnedForSimulation; } }
+        }
+
+        public static bool PinSimulatedBoard(string boardId)
+        {
+            if (string.IsNullOrWhiteSpace(boardId)) return false;
+            lock (_lock)
+            {
+                BoardProfile p;
+                if (!_profiles.TryGetValue(boardId.Trim(), out p)) return false;
+                _active = p;
+                _pinnedForSimulation = true;
+                ConfigStore.SetActiveBoardId(p.BoardId);
+                return true;
+            }
+        }
+
+        public static bool SelectBoard(string boardId)
+        {
+            if (string.IsNullOrWhiteSpace(boardId)) return false;
+            lock (_lock)
+            {
+                if (_pinnedForSimulation) return true;
+                BoardProfile p;
+                if (!_profiles.TryGetValue(boardId.Trim(), out p)) return false;
+                _active = p;
+                ConfigStore.SetActiveBoardId(p.BoardId);
+                return true;
+            }
+        }
+
+        public static void ResetToDefault()
+        {
+            lock (_lock) { _pinnedForSimulation = false; }
+            SelectBoard(HardwareConstants.ExpectedBoardId);
+        }
+
+        public static string GetSupportedBoardsSummary()
+        {
+            lock (_lock)
+            {
+                List<string> ids = new List<string>(_profiles.Keys);
+                ids.Sort(StringComparer.OrdinalIgnoreCase);
+                return string.Join(" / ", ids.ToArray());
+            }
+        }
+
+        private static void ApplyEmbeddedJsonOverlay(string resourceName, BoardProfile target)
+        {
+            try
+            {
+                Assembly asm = typeof(BoardProfileRegistry).Assembly;
+                using (Stream st = asm.GetManifestResourceStream(resourceName))
+                {
+                    if (st == null) return;
+                    using (StreamReader sr = new StreamReader(st, Encoding.UTF8))
+                    {
+                        string json = sr.ReadToEnd();
+                        JavaScriptSerializer js = new JavaScriptSerializer();
+                        Dictionary<string, object> root = js.Deserialize<Dictionary<string, object>>(json);
+                        if (root == null) return;
+                        string status = GetStr(root, "status");
+                        if (!string.IsNullOrEmpty(status)) target.Status = status;
+
+                        Dictionary<string, object> fan = GetDict(root, "fan");
+                        if (fan != null)
+                        {
+                            int maxRpm = GetInt(fan, "maxSafeRpm", 0);
+                            if (maxRpm >= 3000 && maxRpm <= 8000) target.FanMaxSafe100Rpm = maxRpm / 100;
+                            int minRpm = GetInt(fan, "minNonZeroRpm", 0);
+                            if (minRpm >= 1000 && minRpm <= 3000) target.FanMinNonZero100Rpm = minRpm / 100;
+                            bool ccWrite;
+                            if (TryGetBool(fan, "cleanCreekWriteAllowed", out ccWrite)) target.CleanCreekWriteAllowed = ccWrite;
+                        }
+
+                        Dictionary<string, object> pwr = GetDict(root, "powerLimits") ?? GetDict(root, "power");
+                        if (pwr != null)
+                        {
+                            int pl1Min = GetInt(pwr, "pl1MinW", 0);
+                            int pl1Max = GetInt(pwr, "pl1MaxW", 0);
+                            int pl2Min = GetInt(pwr, "pl2MinW", 0);
+                            int pl2Max = GetInt(pwr, "pl2MaxW", 0);
+                            int tppMin = GetInt(pwr, "tppMinW", 0);
+                            int tppMax = GetInt(pwr, "tppMaxW", 0);
+                            int irMin = GetInt(pwr, "irThrottleMinC", GetInt(pwr, "irTempLimitMinC", 0));
+                            int irMax = GetInt(pwr, "irThrottleMaxC", GetInt(pwr, "irTempLimitMaxC", 0));
+                            if (pl1Min >= 10 && pl1Max >= pl1Min && pl1Max <= 250) { target.Pl1MinW = pl1Min; target.Pl1MaxW = pl1Max; }
+                            if (pl2Min >= 10 && pl2Max >= pl2Min && pl2Max <= 250) { target.Pl2MinW = pl2Min; target.Pl2MaxW = pl2Max; }
+                            if (tppMin >= 30 && tppMax >= tppMin && tppMax <= 250) { target.TppMinW = tppMin; target.TppMaxW = tppMax; }
+                            if (irMin >= 35 && irMax >= irMin && irMax <= 70) { target.IrThrottleMinC = irMin; target.IrThrottleMaxC = irMax; }
+                        }
+
+                        Dictionary<string, object> gpu = GetDict(root, "gpu");
+                        if (gpu != null)
+                        {
+                            int dTgp = GetInt(gpu, "defaultTgpW", 0);
+                            int mTgp = GetInt(gpu, "maxTgpW", 0);
+                            if (dTgp > 0) target.GpuDefaultTgpW = dTgp;
+                            if (mTgp > 0) target.GpuMaxTgpW = mTgp;
+                            bool advOpt;
+                            if (TryGetBool(gpu, "supportsAdvancedOptimus", out advOpt)) target.SupportsAdvancedOptimus = advOpt;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static Dictionary<string, object> GetDict(Dictionary<string, object> root, string key)
+        {
+            object v;
+            return (root != null && root.TryGetValue(key, out v)) ? v as Dictionary<string, object> : null;
+        }
+
+        private static string GetStr(Dictionary<string, object> root, string key)
+        {
+            object v;
+            return (root != null && root.TryGetValue(key, out v) && v != null) ? v.ToString() : "";
+        }
+
+        private static int GetInt(Dictionary<string, object> root, string key, int fallback)
+        {
+            object v;
+            if (root != null && root.TryGetValue(key, out v) && v != null)
+            {
+                try { return Convert.ToInt32(v); } catch { }
+            }
+            return fallback;
+        }
+
+        private static bool TryGetBool(Dictionary<string, object> root, string key, out bool value)
+        {
+            value = false;
+            object v;
+            if (root != null && root.TryGetValue(key, out v) && v != null)
+            {
+                try { value = Convert.ToBoolean(v); return true; } catch { }
+            }
+            return false;
+        }
+    }
+}

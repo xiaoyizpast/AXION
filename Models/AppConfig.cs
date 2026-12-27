@@ -162,6 +162,8 @@ namespace AXION.Models
         public int ProtocolMode { get; set; }           // 0=自动（动态优先 Dojo）, 1=仅Dojo(LM0B), 2=仅Basic(LM03)
         public bool ReverseZoneOrder { get; set; }      // 反转 4 区左右映射
         public bool TempSyncMode { get; set; }          // 键盘背光随温度实时变色
+        public bool EnablePerKeyKeyboard { get; set; }  // 8D41 等双路机型：控制单键 RGB 键盘 (Darfon USB HID)
+        public bool EnableChassisLightBar { get; set; } // 8D41 等双路机型：控制机身 D 面灯带 (BIOS WMI)
         public string[] ZoneHexColors { get; set; }     // 4 个区域 #RRGGBB
 
         public LightingConfig()
@@ -176,6 +178,8 @@ namespace AXION.Models
             ProtocolMode = 0;
             ReverseZoneOrder = false;
             TempSyncMode = false;
+            EnablePerKeyKeyboard = true;
+            EnableChassisLightBar = true;
             ZoneHexColors = new string[] { "#F43F5E", "#FB7185", "#38BDF8", "#818CF8" };
         }
     }
@@ -228,6 +232,9 @@ namespace AXION.Models
                 ForceSimulationMode = ForceSimulationMode, CloseToTray = CloseToTray,
                 TrayLeftClickPopup = TrayLeftClickPopup, Lighting = Lighting,
                 WinLockEnabled = WinLockEnabled, OmenKeyActionInt = OmenKeyActionInt,
+                ReceiveExperimentalUpdates = ReceiveExperimentalUpdates,
+                IrPl1ProtectionEnabled = IrPl1ProtectionEnabled,
+                IrThrottleThresholdC = IrThrottleThresholdC,
                 ActivePresetId = StandardPresetId ?? "office"
             };
             session.Automation.Enabled = false;
@@ -236,7 +243,8 @@ namespace AXION.Models
             session.Presets.RemoveAll(p => p.Id == "gpu_priority");
             string[] names = { "节能", "平衡", "狂暴", "大师" };
             string[] summaries = { "平衡模式搭配 Windows 节能计划", "日常使用，兼顾性能与噪声",
-                "提高性能，适合游戏与创作", "高负载任务，风扇噪声可能增加" };
+                "提高性能，适合游戏与创作", "高负载任务，支持自定义 PL1/PL2/TPP 与机身温限" };
+            PresetProfile srcMaster = FindPreset("unleashed");
             for (int i=0; i<4; i++)
             {
                 var p = session.Presets[i];
@@ -244,8 +252,26 @@ namespace AXION.Models
                 p.FanModeInt = (int)FanControlMode.AutoBios;
                 p.GpuCoreOffsetMhz = p.GpuMemOffsetMhz = 0;
                 p.CppcLimitEnabled = false;
-                p.WindowsPowerPlan = i == 0 ? "power_saver" : "balanced";
+                p.WindowsPowerPlan = i == 0 ? "power_saver" : (i == 3 ? "high_performance" : "balanced");
+                if (p.Id == "unleashed" && srcMaster != null)
+                {
+                    BoardProfile bp = BoardProfileRegistry.Active;
+                    int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
+                    int pl1Max = bp != null ? bp.Pl1MaxW : HardwareConstants.Pl1MaxW;
+                    int pl2Max = bp != null ? bp.Pl2MaxW : HardwareConstants.Pl2MaxW;
+                    int tppMin = bp != null ? bp.TppMinW : HardwareConstants.TppMinW;
+                    int tppMax = bp != null ? bp.TppMaxW : HardwareConstants.TppMaxW;
+                    p.CpuPl1W = Math.Max(pl1Min, Math.Min(pl1Max, srcMaster.CpuPl1W));
+                    p.CpuPl2W = Math.Max(p.CpuPl1W, Math.Min(pl2Max, srcMaster.CpuPl2W));
+                    p.TppW = Math.Max(tppMin, Math.Min(tppMax, srcMaster.TppW));
+                    p.GpuCtgp = true;
+                    p.GpuPpab = srcMaster.GpuPpab;
+                }
             }
+            BoardProfile activeBp = BoardProfileRegistry.Active;
+            int irMin = activeBp != null ? activeBp.IrThrottleMinC : HardwareConstants.IrThrottleMinC;
+            int irMax = activeBp != null ? activeBp.IrThrottleMaxC : HardwareConstants.IrThrottleMaxC;
+            session.IrThrottleThresholdC = Math.Max(irMin, Math.Min(irMax, session.IrThrottleThresholdC));
             if (session.FindPreset(session.ActivePresetId) == null) session.ActivePresetId = "office";
             return session;
         }
@@ -258,6 +284,18 @@ namespace AXION.Models
             Lighting = session.Lighting;
             WinLockEnabled = session.WinLockEnabled;
             OmenKeyActionInt = session.OmenKeyActionInt;
+            ReceiveExperimentalUpdates = session.ReceiveExperimentalUpdates;
+            IrPl1ProtectionEnabled = session.IrPl1ProtectionEnabled;
+            IrThrottleThresholdC = session.IrThrottleThresholdC;
+            PresetProfile srcMaster = session.FindPreset("unleashed");
+            PresetProfile dstMaster = FindPreset("unleashed");
+            if (srcMaster != null && dstMaster != null)
+            {
+                dstMaster.CpuPl1W = srcMaster.CpuPl1W;
+                dstMaster.CpuPl2W = srcMaster.CpuPl2W;
+                dstMaster.TppW = srcMaster.TppW;
+                dstMaster.GpuPpab = srcMaster.GpuPpab;
+            }
         }
 
         public int SchemaVersion { get; set; }
@@ -281,6 +319,7 @@ namespace AXION.Models
         public bool TrayLeftClickPopup { get; set; }
         public bool HttpApiEnabled { get; set; }
         public int HttpApiPort { get; set; }
+        public bool ReceiveExperimentalUpdates { get; set; }
 
         public List<PresetProfile> Presets { get; set; }
         public List<FanCurvePoint> CustomCpuFanCurve { get; set; }
@@ -303,7 +342,7 @@ namespace AXION.Models
             AcPresetId = "balanced";
             BatteryPresetId = "eco";
             IrPl1ProtectionEnabled = true;
-            IrThrottleThresholdC = 52;
+            IrThrottleThresholdC = BoardProfileRegistry.Active.IrDefaultThresholdC;
             UseIrForFanCurve = true;
             FanSyncDual = false;
             SmartFanHysteresisC = 1.5;
@@ -314,6 +353,7 @@ namespace AXION.Models
             TrayLeftClickPopup = true;
             HttpApiEnabled = false;
             HttpApiPort = 5055;
+            ReceiveExperimentalUpdates = BoardProfileRegistry.Active.IsExperimental;
             Presets = CreateBuiltInPresets();
             CustomCpuFanCurve = HardwareConstants.CreateDefaultCustomCurve(false);
             CustomGpuFanCurve = HardwareConstants.CreateDefaultCustomCurve(true);
@@ -327,19 +367,37 @@ namespace AXION.Models
 
         public static List<PresetProfile> CreateBuiltInPresets()
         {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            bool isIntel = bp != null && bp.IsIntel;
+            int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
+            int pl1Max = bp != null ? bp.Pl1MaxW : HardwareConstants.Pl1MaxW;
+            int pl2Max = bp != null ? bp.Pl2MaxW : HardwareConstants.Pl2MaxW;
+            int tppMin = bp != null ? bp.TppMinW : HardwareConstants.TppMinW;
+            int tppMax = bp != null ? bp.TppMaxW : HardwareConstants.TppMaxW;
+
+            int ecoPl = Math.Max(pl1Min, 25);
+            int offPl1 = Math.Max(pl1Min, isIntel ? 45 : 35);
+            int offPl2 = Math.Max(offPl1, isIntel ? 60 : 45);
+            int balPl1 = Math.Max(pl1Min, isIntel ? 60 : 55);
+            int balPl2 = Math.Max(balPl1, isIntel ? 80 : 65);
+            int balTpp = Math.Min(tppMax, isIntel ? 95 : 85);
+            int gpuPl1 = Math.Max(pl1Min, isIntel ? 55 : 45);
+            int gpuPl2 = Math.Max(gpuPl1, isIntel ? 70 : 55);
+            int gpuTpp = Math.Min(tppMax, isIntel ? 200 : 102);
+
             return new List<PresetProfile>
             {
                 new PresetProfile
                 {
                     Id = "eco",
                     Name = "超静音续航",
-                    Subtitle = "25W 静谧 · CPPC ~2.18 GHz · 离电首选",
+                    Subtitle = isIntel ? (ecoPl + "W 静谧 · 节能电源模式 · 离电首选") : "25W 静谧 · CPPC ~2.18 GHz · 离电首选",
                     AccentHex = "#34D399",
                     ThermalModeByte = (byte)ThermalMode.Balanced_L2,
-                    CpuPl1W = 25,
-                    CpuPl2W = 25,
-                    TppW = 60,
-                    CppcLimitEnabled = true,
+                    CpuPl1W = ecoPl,
+                    CpuPl2W = ecoPl,
+                    TppW = tppMin,
+                    CppcLimitEnabled = !isIntel,
                     CppcMinPerf = 37,
                     CppcMaxPerf = 76,
                     CppcEpp = 255,
@@ -358,13 +416,13 @@ namespace AXION.Models
                 {
                     Id = "office",
                     Name = "日常办公",
-                    Subtitle = "35/45W 低温极静 · CPPC ~3.30 GHz",
+                    Subtitle = isIntel ? (offPl1 + "/" + offPl2 + "W 低温极静 · 平衡电源模式") : "35/45W 低温极静 · CPPC ~3.30 GHz",
                     AccentHex = "#38BDF8",
                     ThermalModeByte = (byte)ThermalMode.Balanced_L2,
-                    CpuPl1W = 35,
-                    CpuPl2W = 45,
-                    TppW = 60,
-                    CppcLimitEnabled = true,
+                    CpuPl1W = offPl1,
+                    CpuPl2W = offPl2,
+                    TppW = tppMin,
+                    CppcLimitEnabled = !isIntel,
                     CppcMinPerf = 37,
                     CppcMaxPerf = 115,
                     CppcEpp = 192,
@@ -383,13 +441,13 @@ namespace AXION.Models
                 {
                     Id = "balanced",
                     Name = "均衡游戏",
-                    Subtitle = "L7 狂暴 · 55/65W + 85W TPP · GPU 默认频率",
+                    Subtitle = string.Format("L7 狂暴 · {0}/{1}W + {2}W TPP · GPU 默认频率", balPl1, balPl2, balTpp),
                     AccentHex = "#FBBF24",
                     ThermalModeByte = (byte)ThermalMode.Performance_L7,
-                    CpuPl1W = 55,
-                    CpuPl2W = 65,
-                    TppW = 85,
-                    CppcLimitEnabled = true,
+                    CpuPl1W = balPl1,
+                    CpuPl2W = balPl2,
+                    TppW = balTpp,
+                    CppcLimitEnabled = !isIntel,
                     CppcMinPerf = 37,
                     CppcMaxPerf = 145,
                     CppcEpp = 64,
@@ -408,13 +466,13 @@ namespace AXION.Models
                 {
                     Id = "gpu_priority",
                     Name = "GPU 优先",
-                    Subtitle = "3A 游戏甜点 · CPU 45W 控温 + GPU 满血 TGP",
+                    Subtitle = string.Format("3A 游戏甜点 · CPU {0}W 控温 + GPU 满血 TGP", gpuPl1),
                     AccentHex = "#A78BFA",
                     ThermalModeByte = (byte)ThermalMode.Performance_L7,
-                    CpuPl1W = 45,
-                    CpuPl2W = 55,
-                    TppW = 102,
-                    CppcLimitEnabled = true,
+                    CpuPl1W = gpuPl1,
+                    CpuPl2W = gpuPl2,
+                    TppW = gpuTpp,
+                    CppcLimitEnabled = !isIntel,
                     CppcMinPerf = 37,
                     CppcMaxPerf = 165,
                     CppcEpp = 32,
@@ -433,12 +491,12 @@ namespace AXION.Models
                 {
                     Id = "unleashed",
                     Name = "满血大师",
-                    Subtitle = "L8 大师 · 105W + 102W TPP + GPU 满血 TGP",
+                    Subtitle = string.Format("L8 大师 · {0}W + {1}W TPP + GPU 满血 TGP", pl1Max, tppMax),
                     AccentHex = "#F43F5E",
                     ThermalModeByte = (byte)ThermalMode.Unleashed_L8,
-                    CpuPl1W = 105,
-                    CpuPl2W = 105,
-                    TppW = 102,
+                    CpuPl1W = pl1Max,
+                    CpuPl2W = pl2Max,
+                    TppW = tppMax,
                     CppcLimitEnabled = false,
                     CppcMinPerf = 37,
                     CppcMaxPerf = 226,
@@ -484,10 +542,19 @@ namespace AXION.Models
     public static class ConfigStore
     {
         private static readonly string LocalData=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        public static readonly string DataDir = Path.Combine(LocalData,"AXION","Profiles","HP-"+HardwareConstants.ExpectedBoardId);
         private static readonly string LegacyDir=Path.Combine(LocalData,"Omen8F06Hub");
-        public static readonly string ConfigPath = Path.Combine(DataDir, "config.json");
-        public static readonly string CoWatchdogPath = Path.Combine(DataDir, "co_watchdog.json");
+        private static string _activeBoardId = HardwareConstants.ExpectedBoardId;
+
+        public static string ActiveBoardId { get { return _activeBoardId; } }
+        public static string DataDir { get { return Path.Combine(LocalData, "AXION", "Profiles", "HP-" + _activeBoardId); } }
+        public static string ConfigPath { get { return Path.Combine(DataDir, "config.json"); } }
+        public static string CoWatchdogPath { get { return Path.Combine(DataDir, "co_watchdog.json"); } }
+
+        public static void SetActiveBoardId(string boardId)
+        {
+            if (string.IsNullOrWhiteSpace(boardId)) return;
+            _activeBoardId = boardId.Trim().ToUpperInvariant();
+        }
 
         // 自检或预览模式置为 true，严禁污染用户真实 config.json 与 co_watchdog.json！
         public static bool SuppressDiskWrites = false;
@@ -502,7 +569,7 @@ namespace AXION.Models
 
         private static string ReadPath(string current)
         {
-            return MayReadLegacy(HardwareConstants.ExpectedBoardId, File.Exists(current))
+            return MayReadLegacy(_activeBoardId, File.Exists(current))
                 ? Path.Combine(LegacyDir,Path.GetFileName(current)) : current;
         }
 
@@ -634,12 +701,21 @@ namespace AXION.Models
                     }
                 }
             }
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
+            int pl1Max = bp != null ? bp.Pl1MaxW : HardwareConstants.Pl1MaxW;
+            int pl2Max = bp != null ? bp.Pl2MaxW : HardwareConstants.Pl2MaxW;
+            int tppMin = bp != null ? bp.TppMinW : HardwareConstants.TppMinW;
+            int tppMax = bp != null ? bp.TppMaxW : HardwareConstants.TppMaxW;
+            int irMin = bp != null ? bp.IrThrottleMinC : HardwareConstants.IrThrottleMinC;
+            int irMax = bp != null ? bp.IrThrottleMaxC : HardwareConstants.IrThrottleMaxC;
+
             for (int i = 0; i < cfg.Presets.Count; i++)
             {
                 PresetProfile p = cfg.Presets[i];
-                p.CpuPl1W = Clamp(p.CpuPl1W, HardwareConstants.Pl1MinW, HardwareConstants.Pl1MaxW);
-                p.CpuPl2W = Clamp(p.CpuPl2W, p.CpuPl1W, HardwareConstants.Pl2MaxW);
-                p.TppW = Clamp(p.TppW, HardwareConstants.TppMinW, HardwareConstants.TppMaxW);
+                p.CpuPl1W = Clamp(p.CpuPl1W, pl1Min, pl1Max);
+                p.CpuPl2W = Clamp(p.CpuPl2W, p.CpuPl1W, pl2Max);
+                p.TppW = Clamp(p.TppW, tppMin, tppMax);
                 p.CppcMinPerf = Clamp(p.CppcMinPerf, HardwareConstants.CppcLowestPerf, HardwareConstants.CppcHighestPerf);
                 p.CppcMaxPerf = Clamp(p.CppcMaxPerf, p.CppcMinPerf, HardwareConstants.CppcHighestPerf);
                 p.CppcEpp = Clamp(p.CppcEpp, 0, 255);
@@ -674,7 +750,7 @@ namespace AXION.Models
             for (int c = 0; c < cfg.CurveOptimizer.PerCoreOffsets.Length; c++)
                 cfg.CurveOptimizer.PerCoreOffsets[c] = Clamp(cfg.CurveOptimizer.PerCoreOffsets[c], HardwareConstants.CoMinSafeOffset, HardwareConstants.CoMaxSafeOffset);
 
-            cfg.IrThrottleThresholdC = Clamp(cfg.IrThrottleThresholdC, HardwareConstants.IrThrottleMinC, HardwareConstants.IrThrottleMaxC);
+            cfg.IrThrottleThresholdC = Clamp(cfg.IrThrottleThresholdC, irMin, irMax);
             if (cfg.SmartFanHysteresisC < 0.5) cfg.SmartFanHysteresisC = 0.5;
             if (cfg.SmartFanHysteresisC > 6.0) cfg.SmartFanHysteresisC = 6.0;
             cfg.SmartFanStepDownRpmPerSec = Clamp(cfg.SmartFanStepDownRpmPerSec, 50, 1000);
@@ -735,9 +811,12 @@ namespace AXION.Models
 
         public static int SanitizeFanSpeed(int speed100)
         {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int minSpd = bp != null ? bp.FanMinNonZero100Rpm : HardwareConstants.FanMinNonZero100Rpm;
+            int maxSpd = bp != null ? bp.FanMaxSafe100Rpm : HardwareConstants.FanMaxSafe100Rpm;
             if (speed100 <= 0) return 0;
-            if (speed100 < HardwareConstants.FanMinNonZero100Rpm) return HardwareConstants.FanMinNonZero100Rpm;
-            if (speed100 > HardwareConstants.FanMaxSafe100Rpm) return HardwareConstants.FanMaxSafe100Rpm;
+            if (speed100 < minSpd) return minSpd;
+            if (speed100 > maxSpd) return maxSpd;
             return speed100;
         }
 

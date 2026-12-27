@@ -101,18 +101,27 @@ namespace AXION.UI.Pages
                 "调整频率可能影响稳定性。归零后点击应用可恢复默认偏移。", ocBtns));
 
             // Row 3: 图形模式 (MUX) | 屏幕刷新率
+            BoardProfile bp = BoardProfileRegistry.Active;
             Grid r3 = MakeTwoCol();
             StackPanel muxRight = new StackPanel { Orientation = Orientation.Horizontal };
-            _muxCombo = new ComboBox { Width = 175, Margin = new Thickness(0, 0, 8, 0) };
+            _muxCombo = new ComboBox { Width = 190, Margin = new Thickness(0, 0, 8, 0) };
             _muxCombo.Items.Add(new ComboBoxItem { Content = "混合模式 (Hybrid · 0)", Tag = GraphicsMode.Hybrid });
             _muxCombo.Items.Add(new ComboBoxItem { Content = "独显直连 (Discrete · 1)", Tag = GraphicsMode.Discrete });
+            if (bp != null && bp.SupportsAdvancedOptimus)
+                _muxCombo.Items.Add(new ComboBoxItem { Content = "动态直连 (Adv. Optimus · 2)", Tag = GraphicsMode.Optimus_UnsupportedOn8F06 });
             _muxCombo.Items.Add(new ComboBoxItem { Content = "纯核显 (UMAMode · 3)", Tag = GraphicsMode.UmaOnly });
             _muxCombo.SelectedIndex = 1;
             muxRight.Children.Add(_muxCombo);
             muxRight.Children.Add(UiFactory.CreateDangerButton("写入", OnApplyMux));
             StackPanel muxCardInner = new StackPanel();
             muxCardInner.Children.Add(UiFactory.CreateCardHeader("\uE7F4", "显卡模式", muxRight));
-            _muxLiveText = new TextBlock { Text = "当前：独显直连 · 8F06 无 DDS 热切，切换需重启电脑", FontSize = 12, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap };
+            _muxLiveText = new TextBlock
+            {
+                Text = (bp != null && bp.SupportsAdvancedOptimus)
+                    ? ("当前：" + bp.BoardId + " 支持 Advanced Optimus (2)，写入 BIOS 模式后按提示生效")
+                    : "当前：独显直连 · 8F06 无 DDS 热切，切换需重启电脑",
+                FontSize = 12, Foreground = UiFactory.TextMuted, TextWrapping = TextWrapping.Wrap
+            };
             muxCardInner.Children.Add(_muxLiveText);
             Border bMux = UiFactory.CreateCard(muxCardInner, new Thickness(0, 0, 6, 10), new Thickness(16, 13, 16, 13));
 

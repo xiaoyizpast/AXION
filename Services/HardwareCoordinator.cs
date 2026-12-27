@@ -151,14 +151,20 @@ namespace AXION.Services
         private int _lastHistorySecond = -1;
         public string ModeDescription
         {
-            get { return _isolated || _forceSimByCli ? "模拟预览，硬件写入已禁用" :
-                !_boardVerified ? "未确认 8F06 主板，已禁用实机控制" :
-                !_isAdmin ? "标准权限，当前使用模拟配置" :
-                IsSimulationMode ? "模拟模式，配置独立保存" : "8F06 · 实机模式"; }
+            get
+            {
+                BoardProfile bp = BoardProfileRegistry.Active;
+                string id = bp != null ? bp.BoardId : HardwareConstants.ExpectedBoardId;
+                string statusSuffix = (bp != null && bp.IsExperimental) ? " · 实验性" : "";
+                return _isolated || _forceSimByCli ? "模拟预览，硬件写入已禁用" :
+                    !_boardVerified ? ("未确认受支持主板（" + BoardProfileRegistry.GetSupportedBoardsSummary() + "），已禁用实机控制") :
+                    !_isAdmin ? "标准权限，当前使用模拟配置" :
+                    IsSimulationMode ? "模拟模式，配置独立保存" : (id + " · 实机模式" + statusSuffix);
+            }
         }
         public static bool IsSupportedBoard(string value)
         {
-            return value != null && string.Equals(value.Trim(), HardwareConstants.ExpectedBoardId, StringComparison.OrdinalIgnoreCase);
+            return BoardProfileRegistry.IsSupportedBoard(value);
         }
         public bool BoardVerified { get { return _boardVerified; } }
         public bool Isolated { get { return _isolated; } }
@@ -245,6 +251,7 @@ namespace AXION.Services
             {
                 _cachedEnv = _sys.ReadEnvironmentConflicts();
                 _boardVerified = IsSupportedBoard(_cachedEnv.BoardProduct);
+                if (_boardVerified) BoardProfileRegistry.SelectBoard(_cachedEnv.BoardProduct);
             }
             if (IsSimulationMode && loadSimulationProfile)
             {
@@ -322,7 +329,9 @@ namespace AXION.Services
                 _wmi.SessionRevoked=delegate { return _guard.Tripped || (_disposed && _fanReleasedForRestart); };
                 _liveReady=true;
                 _guard.Pulse();
-                AppLogger.Audit("GUARD",string.Format("实机预检通过 · 8F06 · 守护 PID {0} · CPU {1}°C GPU {2}°C IR {3}°C · 风扇 {4}/{5} RPM · WinLock={6} · Advanced={7}",
+                BoardProfile activeBp = BoardProfileRegistry.Active;
+                AppLogger.Audit("GUARD",string.Format("实机预检通过 · {0} ({1}) · 守护 PID {2} · CPU {3}°C GPU {4}°C IR {5}°C · 风扇 {6}/{7} RPM · WinLock={8} · Advanced={9}",
+                    activeBp.BoardId,activeBp.Status,
                     _guard.WorkerId,Latest.CpuTempC,Latest.GpuTempC,Latest.IrTempC,_freshCpu,_freshGpu,_hooks.IsWinLocked,Advanced));
                 // 开机 CO 安全检查（若上次异常中断会自动拦截）
                 if (Advanced)
@@ -354,11 +363,20 @@ namespace AXION.Services
             }
 
             // The firmware state at session start is unknown. Require an explicit FAMC acknowledgement.
+            if (_cachedGfxMode == GraphicsMode.UmaOnly)
+                _lastAppliedHpcmByte = (byte)ThermalMode.Balanced_L2;
             if (_liveReady) _guard.Arm();
             PollCore(!IsSimulationMode);
             if (_liveReady)
             {
-                if (!GuardHealthy || !string.IsNullOrEmpty(_fanError)) throw new InvalidOperationException("温控初始化失败。" + _fanError);
+                if (!GuardHealthy || (!string.IsNullOrEmpty(_fanError) && _cachedGfxMode != GraphicsMode.UmaOnly))
+                    throw new InvalidOperationException("温控初始化失败。" + _fanError);
+                if (!string.IsNullOrEmpty(_fanError) && _cachedGfxMode == GraphicsMode.UmaOnly)
+                {
+                    AppLogger.Warn("GUARD", "纯核显模式 (UMAMode) 启动阶段 GM1A 受限，已回退 BIOS 自动控扇并继续启动", _fanError);
+                    _fanError = "";
+                    ReleaseFan();
+                }
                 _guard.Pulse();
             }
 
@@ -653,7 +671,7 @@ namespace AXION.Services
             snap.FamcAutoBit = _lastFamcAuto;
             snap.EbhmBatteryHealthBit = IsBatteryHealthOn(_cachedBiosSnap.BatteryHealthManager);
 
-            // 4. PawnIO MSR (RAPL + APERF/MPERF + CPPC)
+            // 4. PawnIO MSR (RAPL + APERF/MPERF + CPPC) + Windows 原生无驱回退 (Energy Meter + % Processor Performance)
             CpuMsrSample msr;
             if (_pawnIo.TrySampleCpuMsr(out msr))
             {
@@ -662,6 +680,14 @@ namespace AXION.Services
                 snap.CppcMaxPerf = msr.CppcMaxPerf;
                 snap.CppcMinPerf = msr.CppcMinPerf;
                 snap.CppcEpp = msr.CppcEpp;
+            }
+            if (snap.CpuPackageWatts <= 0.1 || snap.CpuEstFreqMhz <= 0)
+            {
+                int fbFreq;
+                double fbWatts;
+                _sys.ReadCpuFreqAndPowerFallback(out fbFreq, out fbWatts);
+                if (snap.CpuEstFreqMhz <= 0 && fbFreq > 0) snap.CpuEstFreqMhz = fbFreq;
+                if (snap.CpuPackageWatts <= 0.1 && fbWatts > 0.1) snap.CpuPackageWatts = fbWatts;
             }
 
             snap.SmuVersion = _pawnIo.SmuVersionStr;
@@ -675,9 +701,18 @@ namespace AXION.Services
             double wave = .72*Math.Sin(_simPhase)+.19*Math.Cos(_simPhase*2.68)+.09*Math.Sin(_simPhase*5.73);
             double wave2 = .7*Math.Cos(_simPhase*.7)+.2*Math.Sin(_simPhase*1.85)+.1*Math.Cos(_simPhase*4.4);
 
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
+            int baseTgp = bp != null ? bp.GpuDefaultTgpW : HardwareConstants.GpuBaseTgpW;
+            int maxTgp = bp != null ? bp.GpuMaxTgpW : HardwareConstants.GpuMaxTgpW;
+            int boostDelta = Math.Max(0, maxTgp - baseTgp);
+
             snap.GpuAvailable = (_simGfxMode != GraphicsMode.UmaOnly);
+            snap.GpuName = snap.GpuAvailable
+                ? (bp != null ? bp.GpuModelHint : HardwareConstants.GpuModelHint)
+                : "未检测到可用独显";
             snap.RawHpcmByte = _simHpcm;
-            snap.ActivePl1W = Math.Max(HardwareConstants.Pl1MinW, _simPl1 - _irPl1ReductionW);
+            snap.ActivePl1W = Math.Max(pl1Min, _simPl1 - _irPl1ReductionW);
             snap.ActivePl2W = _simPl2;
             snap.ActiveAtppW = (_simHpcm == (byte)ThermalMode.Balanced_L2) ? 40 : _simTpp;
             snap.CppcMinPerf = _simCppcMin;
@@ -686,20 +721,20 @@ namespace AXION.Services
 
             double loadFactor = 0.25 + 0.55 * (snap.CpuUsagePct / 100.0) + 0.08 * (wave + 1.0);
             snap.CpuPackageWatts = Math.Round(Math.Min(snap.ActivePl1W, 18.0 + snap.ActivePl1W * loadFactor * 0.72), 1);
-            snap.CpuEstFreqMhz = Math.Min(HardwareConstants.EstimateCppcFreqMhz(_simCppcMax),
-                (int)Math.Round(2100 + 2200 * loadFactor));
+            int maxSimFreq = (bp != null && bp.IsIntel) ? 5400 : HardwareConstants.EstimateCppcFreqMhz(_simCppcMax);
+            snap.CpuEstFreqMhz = Math.Min(maxSimFreq, (int)Math.Round(2100 + 2200 * loadFactor));
             snap.CpuTempC = (int)Math.Round(Math.Max(42, Math.Min(92, 46 + snap.CpuPackageWatts * 0.42 + wave * 2.5 - _simFanCpu100 * 0.18)));
             snap.ThermalZoneTempC = Math.Max(38, snap.CpuTempC - 2);
 
             bool gpuBoostAllowed = (_simHpcm == (byte)ThermalMode.Performance_L7 || _simHpcm == (byte)ThermalMode.Unleashed_L8);
-            int enforcedTgp = HardwareConstants.GpuBaseTgpW;
+            int enforcedTgp = baseTgp;
             if (gpuBoostAllowed)
             {
-                if (_simCtgp) enforcedTgp += 20;
-                if (_simPpab) enforcedTgp += 15;
+                if (_simCtgp) enforcedTgp += (int)Math.Round(boostDelta * 0.6);
+                if (_simPpab) enforcedTgp = maxTgp;
             }
-            snap.GpuDefaultLimitW = HardwareConstants.GpuBaseTgpW;
-            snap.GpuMaxLimitW = HardwareConstants.GpuMaxTgpW;
+            snap.GpuDefaultLimitW = baseTgp;
+            snap.GpuMaxLimitW = maxTgp;
             snap.GpuEnforcedLimitW = enforcedTgp;
             snap.CtgpEnabled = _simCtgp;
             snap.PpabEnabled = _simPpab;
@@ -733,7 +768,7 @@ namespace AXION.Services
             snap.BatteryHealthManagerValue = _simBhmOn ? HpBiosSettingsClient.ValueBhmOn : HpBiosSettingsClient.ValueBhmOff;
             snap.AdaptiveBatteryStatus = "Activated";
             snap.CurrentGraphicsMode = _simGfxMode;
-            snap.SmuVersion = "4.98.27.0 (Sim)";
+            snap.SmuVersion = (bp != null && bp.IsIntel) ? "Intel MSR (Sim)" : "4.98.27.0 (Sim)";
         }
 
         private void RunThermalAndFanControlTick(TelemetrySnapshot snap)
@@ -755,6 +790,7 @@ namespace AXION.Services
             bool gpuRequired = snap.GpuAvailable || snap.CurrentGraphicsMode==GraphicsMode.Discrete;
             if (!IsSimulationMode && (!_fanAge.IsRunning || !FanSampleCurrent(_fanAge.ElapsedMilliseconds)))
                 fanMode=FanControlMode.AutoBios;
+            int boostTarget100 = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.FanBoostTarget100Rpm : 50;
             FanEvaluationResult eval = _fanEngine.Evaluate(
                 fanMode,
                 snap.CpuTempC,
@@ -762,8 +798,8 @@ namespace AXION.Services
                 snap.IrTempC,
                 gpuRequired,
                 _config,
-                _boost ? 50 : active.ManualFanCpu100Rpm,
-                _boost ? 50 : active.ManualFanGpu100Rpm);
+                _boost ? boostTarget100 : active.ManualFanCpu100Rpm,
+                _boost ? boostTarget100 : active.ManualFanGpu100Rpm);
             _sensorHold = eval.ShouldUseBiosAuto && fanMode != FanControlMode.AutoBios &&
                 (snap.CpuTempC <= 0 || (gpuRequired && snap.GpuTempC <= 0));
 
@@ -803,7 +839,8 @@ namespace AXION.Services
 
             bool irCheckDue = (DateTime.UtcNow - _lastIrCheck).TotalSeconds >= 30
                 || (!_config.IrPl1ProtectionEnabled && _irPl1ReductionW > 0);
-            if (Advanced && irCheckDue)
+            bool irAllowed = Advanced || string.Equals(active.Id, "unleashed", StringComparison.OrdinalIgnoreCase);
+            if (irAllowed && irCheckDue)
             {
                 _lastIrCheck = DateTime.UtcNow;
                 int prev = _irPl1ReductionW;
@@ -811,7 +848,8 @@ namespace AXION.Services
                 if (next != prev && ApplyTemporaryLimit(active, next).Success)
                 {
                     _irPl1ReductionW = next;
-                    int targetPl1 = Math.Max(HardwareConstants.Pl1MinW, active.CpuPl1W - next);
+                    int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                    int targetPl1 = Math.Max(pl1Min, active.CpuPl1W - next);
                     if (next > prev)
                     {
                         AppLogger.Audit("IR_LIMIT", string.Format("机身 IR {0}°C ≥ {1}°C，临时降功耗 -{2}W (PL1 目标 {3}W)",
@@ -845,7 +883,8 @@ namespace AXION.Services
 
         private HardwareOpResult ApplyTemporaryLimit(PresetProfile p,int reduction)
         {
-            int target = Math.Max(HardwareConstants.Pl1MinW,p.CpuPl1W-reduction);
+            int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+            int target = Math.Max(pl1Min,p.CpuPl1W-reduction);
             if (IsSimulationMode) return HardwareOpResult.Ok("模拟临时功耗限制",true);
             _forceWmiRefresh=true;
             return _wmi.SetPowerLimits(target,p.CpuPl2W,p.TppW,p.ThermalModeByte != (byte)ThermalMode.Balanced_L2);
@@ -903,7 +942,8 @@ namespace AXION.Services
                 _wmi.SetGpuPowerPolicy(profile.GpuCtgp, profile.GpuPpab, _cachedDState, _cachedGpst);
                 bool applyTpp = profile.ThermalModeByte == (byte)ThermalMode.Performance_L7
                     || profile.ThermalModeByte == (byte)ThermalMode.Unleashed_L8;
-                _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, profile.CpuPl1W - _irPl1ReductionW),
+                int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                _wmi.SetPowerLimits(Math.Max(pl1Min, profile.CpuPl1W - _irPl1ReductionW),
                     profile.CpuPl2W, profile.TppW, applyTpp);
                 _forceWmiRefresh = true;
             }
@@ -918,7 +958,20 @@ namespace AXION.Services
                 _wmi.SetThermalMode((ThermalMode)_lastAppliedHpcmByte, true);
             HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(0,0);
             HardwareOpResult keep=_wmi.SetMaxFanOrKeepalive(false);
-            if (automatic != null && !automatic.Success) return automatic;
+            if (automatic != null && !automatic.Success)
+            {
+                // 纯核显模式 (UMAMode) 下独显 ACPI (NPCF) 未加载，部分 BIOS 的 GM1A (GC1A) 会在 Notify(NPCF) 处返回异常；
+                // 若 GM2E(0,0) + GM27(0) 均已成功交还 BIOS 自动控扇，不应阻断启动或锁死用户切换回独显！
+                if (_cachedGfxMode == GraphicsMode.UmaOnly && speed.Success && keep.Success)
+                {
+                    AppLogger.Warn("FAN", "纯核显模式下 GM1A 返回受限，但 GM2E(0,0)+GM27(0) 已交还 BIOS 自动控扇，继续运行", automatic.RawErrorContext ?? automatic.UserMessage);
+                    _lastFamcAuto = true;
+                    _lastModeWriteUtc = DateTime.MinValue;
+                    if (_guard != null) _guard.Released();
+                    return HardwareOpResult.Ok("纯核显模式已交还 BIOS 自动控扇");
+                }
+                return automatic;
+            }
             if (speed.Success && keep.Success)
             {
                 _lastFamcAuto=true;
@@ -1027,19 +1080,37 @@ namespace AXION.Services
 
                 if (!Advanced)
                 {
-                    // Firmware selects its own CPU/GPU power limits. Do not replay advanced
-                    // preset wattages, offsets or MSR controls in the four-mode view.
+                    // Standard mode lets firmware manage eco/office/balanced, while Master Mode ("unleashed")
+                    // honors the user's safe PL1/PL2/TPP/PPAB controls just like OGH Master Mode.
                     HardwareOpResult plan = HardwareOpResult.Ok("模拟", true);
-                    if (sim) SyncSimFromActivePreset();
-                    else plan = SystemTelemetryClient.SetWindowsPowerPlan(p.WindowsPowerPlan);
+                    string masterWarn = null;
+                    if (sim)
+                    {
+                        SyncSimFromActivePreset();
+                    }
+                    else
+                    {
+                        if (string.Equals(p.Id, "unleashed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Thread.Sleep(300);
+                            bool umaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
+                            int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                            HardwareOpResult rg = umaOnly ? HardwareOpResult.Ok("核显模式跳过独显策略") : _wmi.SetGpuPowerPolicy(true, p.GpuPpab, _cachedDState, _cachedGpst);
+                            HardwareOpResult rp = _wmi.SetPowerLimits(Math.Max(pl1Min, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, !umaOnly);
+                            if (!rg.Success) masterWarn = rg.UserMessage;
+                            else if (!rp.Success) masterWarn = rp.UserMessage;
+                        }
+                        plan = SystemTelemetryClient.SetWindowsPowerPlan(p.WindowsPowerPlan);
+                    }
                     if (plan.Success) _cachedPowerPlan = p.WindowsPowerPlan;
                     _forceWmiRefresh = true;
                     SaveConfigQuiet();
                     PollCore(true);
-                    string feedback = !plan.Success ? "已切换固件模式，但 Windows 电源计划未生效" :
+                    string feedback = !string.IsNullOrEmpty(masterWarn) ? ("已切换大师模式，功耗设置受限：" + masterWarn) :
+                        !plan.Success ? "已切换固件模式，但 Windows 电源模式未生效" :
                         !string.IsNullOrEmpty(_fanError) ? _fanError : "已切换至" + p.Name + "模式";
                     RaiseOsd(p.Name, feedback);
-                    if (!plan.Success || !string.IsNullOrEmpty(_fanError)) return HardwareOpResult.Fail(feedback);
+                    if (!string.IsNullOrEmpty(masterWarn) || !plan.Success || !string.IsNullOrEmpty(_fanError)) return HardwareOpResult.Fail(feedback);
                     RaiseNotice(feedback, AlertSeverity.Success);
                     return HardwareOpResult.Ok(feedback,sim);
                 }
@@ -1066,21 +1137,29 @@ namespace AXION.Services
                 // 等待 EC 稳定再触发 NPCF 联动
                 Thread.Sleep(300);
 
-                // 步骤 2：下发 GM22 (CTGP + PPAB，触发 Notify(NPCF, 0xC0))
-                HardwareOpResult r2 = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
-                if (!r2.Success) warnings.Add("GPU 策略: " + r2.UserMessage);
+                // 步骤 2：下发 GM22 (CTGP + PPAB，纯核显模式下独显关闭自动跳过)
+                bool isUmaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
+                if (!isUmaOnly)
+                {
+                    HardwareOpResult r2 = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
+                    if (!r2.Success) warnings.Add("GPU 策略: " + r2.UserMessage);
+                }
 
-                // 步骤 3：下发 GM29 (PL1/PL2/TPP，同样触发 Notify(NPCF, 0xC0))
-                bool applyTpp = (tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8);
-                HardwareOpResult r3 = _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, applyTpp);
+                // 步骤 3：下发 GM29 (PL1/PL2/TPP，纯核显模式下跳过 NPCF TPP 通知)
+                int pl1MinW = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                bool applyTpp = !isUmaOnly && (tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8);
+                HardwareOpResult r3 = _wmi.SetPowerLimits(Math.Max(pl1MinW, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, applyTpp);
                 if (!r3.Success) warnings.Add("功耗墙: " + r3.UserMessage);
 
-                // 步骤 4：9955HX CPPC 限频
-                int targetMax = p.CppcLimitEnabled ? p.CppcMaxPerf : HardwareConstants.CppcHighestPerf;
-                int targetMin = p.CppcLimitEnabled ? p.CppcMinPerf : HardwareConstants.CppcLowestPerf;
-                int targetEpp = p.CppcLimitEnabled ? p.CppcEpp : 0;
-                HardwareOpResult r4 = _pawnIo.ApplyCppcLimitAllCores(targetMin, targetMax, targetEpp);
-                if (!r4.Success) warnings.Add("CPPC 限频: " + r4.UserMessage);
+                // 步骤 4：AMD CPPC 限频（Intel 平台自动跳过）
+                if (BoardProfileRegistry.Active == null || BoardProfileRegistry.Active.SupportsAmdCppc)
+                {
+                    int targetMax = p.CppcLimitEnabled ? p.CppcMaxPerf : HardwareConstants.CppcHighestPerf;
+                    int targetMin = p.CppcLimitEnabled ? p.CppcMinPerf : HardwareConstants.CppcLowestPerf;
+                    int targetEpp = p.CppcLimitEnabled ? p.CppcEpp : 0;
+                    HardwareOpResult r4 = _pawnIo.ApplyCppcLimitAllCores(targetMin, targetMax, targetEpp);
+                    if (!r4.Success) warnings.Add("CPPC 限频: " + r4.UserMessage);
+                }
 
                 // 步骤 5：NVIDIA 独显 NVML 频率偏移 + 可选 GPU 锁频
                 if (_nvml.IsAvailable)
@@ -1121,6 +1200,67 @@ namespace AXION.Services
             }
         }
 
+        /// <summary>
+        /// 基础模式「大师模式」专用安全功耗调节接口（对照官方 OGH 大师模式电源设置：PL1 / PL2 / TPP / GPU 动态增强 / 机身 IR 温限）。
+        /// </summary>
+        public HardwareOpResult ApplyMasterModePowerControls(int pl1W, int pl2W, int tppW, bool gpuPpab, bool irEnabled, int irThresholdC)
+        {
+            lock (_commands)
+            {
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                PresetProfile p = _config.GetActivePreset();
+                if (!Advanced && !string.Equals(p.Id, "unleashed", StringComparison.OrdinalIgnoreCase))
+                    return HardwareOpResult.Fail("请先切换至「大师模式」再调整功耗限制");
+
+                int s1, s2, st; string w;
+                SafetyGuard.ValidatePowerLimits(pl1W, pl2W, tppW, out s1, out s2, out st, out w);
+                BoardProfile bp = BoardProfileRegistry.Active;
+                int irMin = bp != null ? bp.IrThrottleMinC : HardwareConstants.IrThrottleMinC;
+                int irMax = bp != null ? bp.IrThrottleMaxC : HardwareConstants.IrThrottleMaxC;
+                int safeIr = Math.Max(irMin, Math.Min(irMax, irThresholdC));
+
+                _config.IrPl1ProtectionEnabled = irEnabled;
+                _config.IrThrottleThresholdC = safeIr;
+                if (!irEnabled) _irPl1ReductionW = 0;
+
+                if (IsSimulationMode)
+                {
+                    _simPl1 = s1; _simPl2 = s2; _simTpp = st;
+                    _simCtgp = true; _simPpab = gpuPpab;
+                    p.CpuPl1W = s1; p.CpuPl2W = s2; p.TppW = st; p.GpuCtgp = true; p.GpuPpab = gpuPpab;
+                    SaveConfigQuiet();
+                    PollTelemetryTick();
+                    return HardwareOpResult.Ok(string.Format("[模拟] 大师模式已更新：PL1 {0}W / PL2 {1}W / TPP {2}W · 机身温限 {3}",
+                        s1, s2, st, irEnabled ? (safeIr + "°C") : "关"), true);
+                }
+
+                if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不能写入功耗限制");
+                bool isUmaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
+                int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
+                HardwareOpResult rg = isUmaOnly ? HardwareOpResult.Ok("核显模式跳过独显策略") : _wmi.SetGpuPowerPolicy(true, gpuPpab, _cachedDState, _cachedGpst);
+                HardwareOpResult rp = _wmi.SetPowerLimits(Math.Max(pl1Min, s1 - _irPl1ReductionW), s2, st, !isUmaOnly);
+                if (!rg.Success) return rg;
+                if (!rp.Success) return rp;
+
+                p.CpuPl1W = s1; p.CpuPl2W = s2; p.TppW = st; p.GpuCtgp = true; p.GpuPpab = gpuPpab;
+                _forceWmiRefresh = true;
+                SaveConfigQuiet();
+                PollTelemetryTick();
+                return HardwareOpResult.Ok(string.Format("大师模式已生效：PL1 {0}W / PL2 {1}W / TPP {2}W · 动态增强 {3} · 机身温限 {4}",
+                    s1, s2, st, gpuPpab ? "开" : "关", irEnabled ? (safeIr + "°C") : "关"));
+            }
+        }
+
+        public HardwareOpResult ResetMasterModePowerDefaults()
+        {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int pl1Max = bp != null ? bp.Pl1MaxW : HardwareConstants.Pl1MaxW;
+            int pl2Max = bp != null ? bp.Pl2MaxW : HardwareConstants.Pl2MaxW;
+            int tppMax = bp != null ? bp.TppMaxW : HardwareConstants.TppMaxW;
+            int irDef = bp != null ? bp.IrDefaultThresholdC : 52;
+            return ApplyMasterModePowerControls(pl1Max, pl2Max, tppMax, true, true, irDef);
+        }
+
         public HardwareOpResult ApplyPowerLimitsOnly(int pl1W, int pl2W, int tppW)
         {
             if (!Advanced) return AdvancedOnly();
@@ -1141,7 +1281,8 @@ namespace AXION.Services
                     ThermalMode tm = (ThermalMode)p.ThermalModeByte;
                     bool applyTpp = tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8;
                     _forceWmiRefresh = true;
-                    result = _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, s1 - _irPl1ReductionW), s2, st, applyTpp);
+                    int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                    result = _wmi.SetPowerLimits(Math.Max(pl1Min, s1 - _irPl1ReductionW), s2, st, applyTpp);
                     if (!result.Success) return result;
                 }
                 p.CpuPl1W = s1; p.CpuPl2W = s2; p.TppW = st;
@@ -1180,7 +1321,8 @@ namespace AXION.Services
                 Thread.Sleep(300);
                 var gpu = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
                 bool applyTpp = mode == ThermalMode.Performance_L7 || mode == ThermalMode.Unleashed_L8;
-                var power = _wmi.SetPowerLimits(Math.Max(HardwareConstants.Pl1MinW, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, applyTpp);
+                int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                var power = _wmi.SetPowerLimits(Math.Max(pl1Min, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, applyTpp);
                 _forceWmiRefresh = true;
                 if (!gpu.Success || !power.Success)
                     return HardwareOpResult.Fail("模式已切换，部分设置未生效。" +
@@ -1192,6 +1334,8 @@ namespace AXION.Services
         public HardwareOpResult ApplyCppcOnly(bool enabled, int minPerf, int maxPerf, int epp)
         {
             if (!Advanced) return AdvancedOnly();
+            if (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsAmdCppc)
+                return HardwareOpResult.Fail("当前 Intel 平台不使用 AMD CPPC 限频");
             lock (_commands)
             {
                 if (_disposed) return HardwareOpResult.Fail("程序已退出");
@@ -1412,6 +1556,53 @@ namespace AXION.Services
             }
         }
 
+        public static bool IsBuiltInPresetId(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return false;
+            return string.Equals(id, "eco", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(id, "office", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(id, "balanced", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(id, "gpu_priority", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(id, "unleashed", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public HardwareOpResult DeleteCustomPreset(string presetId)
+        {
+            if (!Advanced) return AdvancedOnly();
+            lock (_commands)
+            {
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                if (string.IsNullOrWhiteSpace(presetId)) return HardwareOpResult.Fail("未指定要删除的预设");
+                if (IsBuiltInPresetId(presetId)) return HardwareOpResult.Fail("内置预设受保护，不可删除");
+
+                PresetProfile target = _config.FindPreset(presetId);
+                if (target == null) return HardwareOpResult.Fail("未找到该自定义预设");
+
+                string removedName = target.Name;
+                bool wasActive = string.Equals(_config.ActivePresetId, target.Id, StringComparison.OrdinalIgnoreCase);
+                _config.Presets.Remove(target);
+
+                if (wasActive)
+                {
+                    PresetProfile fallback = _config.FindPreset("balanced") ?? _config.FindPreset("office") ?? _config.GetActivePreset();
+                    _config.ActivePresetId = fallback.Id;
+                    if (IsSimulationMode) SyncSimFromActivePreset();
+                }
+                if (string.Equals(_config.AcPresetId, presetId, StringComparison.OrdinalIgnoreCase)) _config.AcPresetId = "balanced";
+                if (string.Equals(_config.BatteryPresetId, presetId, StringComparison.OrdinalIgnoreCase)) _config.BatteryPresetId = "eco";
+                if (_config.Automation != null)
+                {
+                    if (string.Equals(_config.Automation.GamePresetId, presetId, StringComparison.OrdinalIgnoreCase)) _config.Automation.GamePresetId = "gpu_priority";
+                }
+
+                SaveConfigQuiet();
+                AppLogger.Audit("PRESET", "已删除自定义预设: " + removedName);
+                Action h = PresetsChanged;
+                if (h != null) { try { h(); } catch { } }
+                return HardwareOpResult.Ok("已删除自定义预设：「" + removedName + "」");
+            }
+        }
+
         public HardwareOpResult ExecuteQuickAction(string actionKey)
         {
             lock (_commands)
@@ -1497,9 +1688,10 @@ namespace AXION.Services
                     _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
                     return HardwareOpResult.Fail(_fanError);
                 }
+                int boostRpm = (BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.FanBoostTarget100Rpm : 50) * 100;
                 string message = _sensorHold ? "正在等待有效温度，暂由 BIOS 控扇" :
                     _fanEngine.Protected ? "高温保护正在接管风扇" :
-                    _boost ? "双扇目标 5000 RPM，再点一次恢复" : "已恢复原有风扇策略";
+                    _boost ? ("双扇目标 " + boostRpm + " RPM，再点一次恢复") : "已恢复原有风扇策略";
                 RaiseOsd(_boost ? "强冷" : "退出强冷", message);
                 if (Advanced || _sensorHold) RaiseNotice(message, _sensorHold ? AlertSeverity.Warning : AlertSeverity.Info);
                 return HardwareOpResult.Ok(message, IsSimulationMode);

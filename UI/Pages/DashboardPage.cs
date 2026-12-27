@@ -37,6 +37,18 @@ namespace AXION.UI.Pages
         readonly List<Button> _modes = new List<Button>();
         readonly List<Button> _fans = new List<Button>();
         readonly TextBlock _fanState = G.Label("",13,UiFactory.TextMuted);
+        Border _masterPanel;
+        Slider _masterPl1Slider;
+        Slider _masterPl2Slider;
+        Slider _masterTppSlider;
+        Slider _masterIrSlider;
+        TextBlock _masterPl1Val;
+        TextBlock _masterPl2Val;
+        TextBlock _masterTppVal;
+        TextBlock _masterIrVal;
+        CheckBox _masterPpabToggle;
+        CheckBox _masterIrToggle;
+        bool _suppressMasterSync;
         string _active;
         public DashboardPage(HardwareCoordinator coord,Action<string,AlertSeverity> toast)
         {
@@ -49,6 +61,7 @@ namespace AXION.UI.Pages
             _body.ColumnDefinitions.Add(new ColumnDefinition());
             _body.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
             _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(30,GridUnitType.Star), MinHeight=148 });
+            _body.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
             _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(14) });
             _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(40,GridUnitType.Star), MinHeight=199 });
             _body.RowDefinitions.Add(new RowDefinition { Height=new GridLength(14) });
@@ -57,9 +70,9 @@ namespace AXION.UI.Pages
             _notice.TextWrapping=TextWrapping.Wrap;
             _notice.TextTrimming=TextTrimming.None;
             G.Put(alerts,_notice);
-            _stopOgh=UiFactory.CreateSecondaryButton("结束冲突进程", delegate
+            _stopOgh=UiFactory.CreateSecondaryButton("暂时结束 OGH 后台", delegate
             {
-                if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this),"结束 OMEN 后台进程","将关闭 OmenCommandCenterBackground，官方控制中心的部分功能可能暂时不可用。","确认结束"))
+                if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this),"暂时结束 OMEN 后台进程","将关闭 OmenCommandCenterBackground，消除与 AXION 同时抢写风扇、功耗与灯光的问题。官方控制中心的部分后台功能会暂时停止，重新打开 OGH 即可恢复。","确认结束"))
                     Result(_coord.TryStopOghConflictProcess());
             });
             G.Put(alerts,_stopOgh,1);
@@ -67,12 +80,14 @@ namespace AXION.UI.Pages
             _alert.Visibility=Visibility.Collapsed;
             Grid.SetColumnSpan(_alert,3); G.Put(_body,_alert);
             BuildHero();
-            Tile(_cpu,0,3); Tile(_gpu,2,3);
+            BuildStandardMasterPanel();
+            Tile(_cpu,0,4); Tile(_gpu,2,4);
             BuildTools();
             Content=_body;
             SizeChanged+=delegate { Fit(); };
             Loaded+=delegate { Fit(); Enter(); };
             _alert.SizeChanged+=delegate {FitHeight();};
+            if (_masterPanel != null) _masterPanel.SizeChanged+=delegate { FitHeight(); };
             _coord.PresetsChanged+=delegate { Dispatcher.BeginInvoke(new Action(RefreshPreset)); };
         }
         void Fit()
@@ -87,11 +102,13 @@ namespace AXION.UI.Pages
         void FitHeight()
         {
             double extra=_alert.Visibility==Visibility.Visible ? Math.Max(60,_alert.ActualHeight+12) : 0;
+            if (_masterPanel != null && _masterPanel.Visibility == Visibility.Visible)
+                extra += Math.Max(185, _masterPanel.ActualHeight + 14);
             bool tight = ActualHeight < 552;
             _body.Margin = new Thickness(18,0,18,tight ? 10 : 20);
             _body.RowDefinitions[1].MinHeight=tight?132:148;
-            _body.RowDefinitions[3].MinHeight=tight?189:199;
-            _body.RowDefinitions[5].MinHeight=tight?138:149;
+            _body.RowDefinitions[4].MinHeight=tight?189:199;
+            _body.RowDefinitions[6].MinHeight=tight?138:149;
             _body.Height=Math.Max((tight?487:524)+extra,Math.Floor(ActualHeight)-(tight?10:20));
         }
         void Result(HardwareOpResult r) { _toast(r.UserMessage,r.Success?AlertSeverity.Success:AlertSeverity.Warning); }
@@ -150,7 +167,7 @@ namespace AXION.UI.Pages
                     var profile=item;
                     var button=G.Button(profile.Name,"SecondaryButtonStyle",delegate { _coord.QueuePreset(profile.Id); });
                     var content=G.Row();
-                    var icon=G.Icon(icons[_modes.Count],19);
+                    var icon=G.Icon(icons[Math.Min(_modes.Count, icons.Length - 1)],19);
                     content.Children.Add(icon);
                     var title=G.Label(profile.Name,15,null,true);
                     title.Margin=new Thickness(8,0,0,0);
@@ -196,6 +213,140 @@ namespace AXION.UI.Pages
             Border tile=UiFactory.CreateCard(_hero,new Thickness(0),new Thickness(0));
             Grid.SetColumnSpan(tile,3);G.Put(_body,tile,0,1);_tiles.Add(tile);
         }
+        void BuildStandardMasterPanel()
+        {
+            if (_coord.Advanced) return;
+            BoardProfile bp = BoardProfileRegistry.Active;
+            PresetProfile master = _coord.Config.FindPreset("unleashed") ?? _coord.Config.GetActivePreset();
+
+            StackPanel root = new StackPanel();
+            DockPanel head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Button resetBtn = UiFactory.CreateSecondaryButton("重置为默认值", delegate
+            {
+                HardwareOpResult r = _coord.ResetMasterModePowerDefaults();
+                SyncMasterSlidersFromConfig();
+                Result(r);
+            });
+            resetBtn.Margin = new Thickness(0, 0, 8, 0);
+            Button applyBtn = UiFactory.CreatePrimaryButton("应用功耗设置", delegate
+            {
+                HardwareOpResult r = _coord.ApplyMasterModePowerControls(
+                    (int)_masterPl1Slider.Value,
+                    (int)_masterPl2Slider.Value,
+                    (int)_masterTppSlider.Value,
+                    _masterPpabToggle.IsChecked == true,
+                    _masterIrToggle.IsChecked == true,
+                    (int)_masterIrSlider.Value);
+                Result(r);
+            });
+            actions.Children.Add(resetBtn);
+            actions.Children.Add(applyBtn);
+            DockPanel.SetDock(actions, Dock.Right);
+            head.Children.Add(actions);
+
+            StackPanel titleSp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleSp.Children.Add(G.Label("大师模式 · 电源设置", 15, null, true));
+            TextBlock subHint = G.Label("（对齐 OGH 核心可写功耗项：PL1 / PL2 / TPP / GPU 动态增强 / 机身温限）", 12, UiFactory.TextMuted);
+            subHint.Margin = new Thickness(8, 2, 0, 0);
+            titleSp.Children.Add(subHint);
+            head.Children.Add(titleSp);
+            root.Children.Add(head);
+
+            Grid grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            _masterPl1Slider = UiFactory.CreateSlider(bp.Pl1MinW, bp.Pl1MaxW, Math.Max(bp.Pl1MinW, Math.Min(bp.Pl1MaxW, master.CpuPl1W)), 1);
+            _masterPl2Slider = UiFactory.CreateSlider(bp.Pl2MinW, bp.Pl2MaxW, Math.Max(bp.Pl2MinW, Math.Min(bp.Pl2MaxW, master.CpuPl2W)), 1);
+            _masterTppSlider = UiFactory.CreateSlider(bp.TppMinW, bp.TppMaxW, Math.Max(bp.TppMinW, Math.Min(bp.TppMaxW, master.TppW)), 1);
+            _masterIrSlider = UiFactory.CreateSlider(bp.IrThrottleMinC, bp.IrThrottleMaxC, Math.Max(bp.IrThrottleMinC, Math.Min(bp.IrThrottleMaxC, _coord.Config.IrThrottleThresholdC)), 1);
+
+            _masterPl1Val = G.Label((int)_masterPl1Slider.Value + " W", 13, UiFactory.TextPrimary, true);
+            _masterPl2Val = G.Label((int)_masterPl2Slider.Value + " W", 13, UiFactory.TextPrimary, true);
+            _masterTppVal = G.Label((int)_masterTppSlider.Value + " W", 13, UiFactory.TextPrimary, true);
+            _masterIrVal = G.Label((int)_masterIrSlider.Value + " °C", 13, UiFactory.TextPrimary, true);
+
+            _masterPpabToggle = UiFactory.CreateToggle("动态增强", master.GpuPpab);
+            _masterIrToggle = UiFactory.CreateToggle("启用温限", _coord.Config.IrPl1ProtectionEnabled);
+
+            _masterPl1Slider.ValueChanged += delegate
+            {
+                if (_suppressMasterSync) return;
+                int v = (int)_masterPl1Slider.Value;
+                _masterPl1Val.Text = v + " W";
+                if (_masterPl2Slider.Value < v) _masterPl2Slider.Value = v;
+            };
+            _masterPl2Slider.ValueChanged += delegate
+            {
+                if (_suppressMasterSync) return;
+                _masterPl2Val.Text = ((int)_masterPl2Slider.Value) + " W";
+            };
+            _masterTppSlider.ValueChanged += delegate
+            {
+                if (_suppressMasterSync) return;
+                _masterTppVal.Text = ((int)_masterTppSlider.Value) + " W";
+            };
+            _masterIrSlider.ValueChanged += delegate
+            {
+                if (_suppressMasterSync) return;
+                _masterIrVal.Text = ((int)_masterIrSlider.Value) + " °C";
+            };
+
+            G.Put(grid, MakeMasterSliderCell(string.Format("PL1 持续功耗 ({0}–{1} W)", bp.Pl1MinW, bp.Pl1MaxW), _masterPl1Slider, _masterPl1Val, null), 0, 0);
+            G.Put(grid, MakeMasterSliderCell(string.Format("整机功耗预算 TPP ({0}–{1} W)", bp.TppMinW, bp.TppMaxW), _masterTppSlider, _masterTppVal, _masterPpabToggle), 2, 0);
+            G.Put(grid, MakeMasterSliderCell(string.Format("PL2 峰值功耗 ({0}–{1} W)", bp.Pl2MinW, bp.Pl2MaxW), _masterPl2Slider, _masterPl2Val, null), 0, 1);
+            G.Put(grid, MakeMasterSliderCell(string.Format("机架/机身温度限制 ({0}–{1} °C)", bp.IrThrottleMinC, bp.IrThrottleMaxC), _masterIrSlider, _masterIrVal, _masterIrToggle), 2, 1);
+            root.Children.Add(grid);
+
+            _masterPanel = UiFactory.CreateCard(root, new Thickness(0, 12, 0, 0), new Thickness(18, 12, 18, 12));
+            _masterPanel.Background = new LinearGradientBrush(Color.FromRgb(28, 26, 29), Color.FromRgb(20, 21, 24), 68);
+            _masterPanel.BorderBrush = UiFactory.FreezeAlphaBrush(95, 244, 63, 94);
+            _masterPanel.Visibility = Visibility.Collapsed;
+            Grid.SetColumnSpan(_masterPanel, 3);
+            G.Put(_body, _masterPanel, 0, 2);
+        }
+        static StackPanel MakeMasterSliderCell(string title, Slider slider, TextBlock valLabel, CheckBox optToggle)
+        {
+            StackPanel sp = new StackPanel { Margin = new Thickness(0, 2, 0, 6) };
+            DockPanel row = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
+            DockPanel.SetDock(valLabel, Dock.Right);
+            row.Children.Add(valLabel);
+            if (optToggle != null)
+            {
+                optToggle.Margin = new Thickness(0, 0, 12, 0);
+                DockPanel.SetDock(optToggle, Dock.Right);
+                row.Children.Add(optToggle);
+            }
+            row.Children.Add(G.Label(title, 12.5, UiFactory.TextSecondary));
+            sp.Children.Add(row);
+            sp.Children.Add(slider);
+            return sp;
+        }
+        void SyncMasterSlidersFromConfig()
+        {
+            if (_masterPanel == null) return;
+            PresetProfile master = _coord.Config.FindPreset("unleashed") ?? _coord.Config.GetActivePreset();
+            BoardProfile bp = BoardProfileRegistry.Active;
+            _suppressMasterSync = true;
+            try
+            {
+                _masterPl1Slider.Value = Math.Max(bp.Pl1MinW, Math.Min(bp.Pl1MaxW, master.CpuPl1W));
+                _masterPl2Slider.Value = Math.Max(bp.Pl2MinW, Math.Min(bp.Pl2MaxW, master.CpuPl2W));
+                _masterTppSlider.Value = Math.Max(bp.TppMinW, Math.Min(bp.TppMaxW, master.TppW));
+                _masterIrSlider.Value = Math.Max(bp.IrThrottleMinC, Math.Min(bp.IrThrottleMaxC, _coord.Config.IrThrottleThresholdC));
+                _masterPl1Val.Text = ((int)_masterPl1Slider.Value) + " W";
+                _masterPl2Val.Text = ((int)_masterPl2Slider.Value) + " W";
+                _masterTppVal.Text = ((int)_masterTppSlider.Value) + " W";
+                _masterIrVal.Text = ((int)_masterIrSlider.Value) + " °C";
+                _masterPpabToggle.IsChecked = master.GpuPpab;
+                _masterIrToggle.IsChecked = _coord.Config.IrPl1ProtectionEnabled;
+            }
+            finally { _suppressMasterSync = false; }
+        }
         void PresetPicker(Button anchor)
         {
             var list=new StackPanel();
@@ -204,16 +355,34 @@ namespace AXION.UI.Pages
             foreach(var profile in _coord.Config.Presets.ToArray())
             {
                 var p=profile;
+                bool selected=p.Id==_coord.Config.ActivePresetId;
+                bool isCustom=!HardwareCoordinator.IsBuiltInPresetId(p.Id);
+                DockPanel rowHost=new DockPanel { Margin=new Thickness(0,1,0,1) };
+                if (isCustom)
+                {
+                    Button delBtn=G.Button("删除预设","PlainButton",delegate
+                    {
+                        popup.IsOpen=false;
+                        if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this),"删除自定义预设","确认删除自定义预设「"+p.Name+"」吗？此操作不可撤销。","删除"))
+                            Result(_coord.DeleteCustomPreset(p.Id));
+                    });
+                    delBtn.Content=G.Label("×",15,G.Red,true);
+                    delBtn.ToolTip="删除「"+p.Name+"」";
+                    delBtn.Padding=new Thickness(8,6,8,6);
+                    delBtn.VerticalAlignment=VerticalAlignment.Center;
+                    DockPanel.SetDock(delBtn,Dock.Right);
+                    rowHost.Children.Add(delBtn);
+                }
                 Button item=G.Button(p.Name,"PlainButton",delegate { popup.IsOpen=false; _coord.QueuePreset(p.Id); });
                 var line=G.Columns(0,-1);
-                bool selected=p.Id==_coord.Config.ActivePresetId;
                 G.Put(line,G.Label(p.Name,15,selected?G.Red:UiFactory.TextPrimary,true));
                 G.Put(line,G.Label("PL1  "+p.CpuPl1W+" W",13,UiFactory.TextMuted),1);
                 item.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-                item.Padding=new Thickness(14,12,14,12);
+                item.Padding=new Thickness(14,10,12,10);
                 if(selected) item.Background=UiFactory.FreezeBrush(55,32,33);
                 item.Content=line; item.ToolTip=p.Name;
-                list.Children.Add(item);
+                rowHost.Children.Add(item);
+                list.Children.Add(rowHost);
             }
             var scroll=new ScrollViewer { Content=list,MaxHeight=340,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
             popup.Child=new Border { Child=scroll,Width=295,Background=UiFactory.BgCardElevated, BorderBrush=UiFactory.BorderBright, BorderThickness=new Thickness(1),Padding=new Thickness(6),CornerRadius=new CornerRadius(10) };
@@ -231,7 +400,8 @@ namespace AXION.UI.Pages
             var more=G.Button("详情  ›","PlainButton",delegate { Details(false); });
             more.Foreground=UiFactory.TextMuted;more.Padding=new Thickness(8,3,4,3);
             G.Put(header,more,1);
-            G.Put(resources,header);G.Put(resources,_memory,0,1);G.Put(resources,_disk,0,2); Tile(resources,0,5);
+            G.Put(resources,header);G.Put(resources,_memory,0,1);G.Put(resources,_disk,0,2); Tile(resources,0,6);
+            int boostRpm = BoardProfileRegistry.Active.FanBoostTarget100Rpm * 100;
             if (!_coord.Advanced)
             {
                 var fans=G.Columns(0,12,0);
@@ -255,7 +425,7 @@ namespace AXION.UI.Pages
                     var label=G.Label(name,17,null,true);
                     label.Margin=new Thickness(11,0,0,0);
                     row.Children.Add(label);btn.Content=row;
-                    btn.ToolTip=boost?"双扇目标 5000 RPM，再点一次恢复自动":"由 BIOS 根据温度自动调节";
+                    btn.ToolTip=boost?("双扇目标 " + boostRpm + " RPM，再点一次恢复自动"):"由 BIOS 根据温度自动调节";
                     btn.MouseEnter+=delegate
                     {
                         if(!Motion.Enabled)return;
@@ -265,7 +435,7 @@ namespace AXION.UI.Pages
                     };
                     G.Put(fans,btn,i*2,1); _fans.Add(btn);
                 }
-                Tile(fans,2,5);
+                Tile(fans,2,6);
                 return;
             }
             var commands=G.Columns(0,10,0,10,0);
@@ -282,7 +452,7 @@ namespace AXION.UI.Pages
                 group.Children.Add(icon);
                 var label=G.Label(name,16,null,true);label.Margin=new Thickness(0,7,0,0);label.HorizontalAlignment=HorizontalAlignment.Center;
                 group.Children.Add(label);action.Content=group;
-                action.ToolTip=key=="game_ready"?"按自动化设置的游戏预设加速、最高刷新率并清理内存":key=="silent_library"?"切换至续航预设、关闭背光并启用效率模式":"临时强冷，双扇目标 5000 RPM。再次点击恢复原策略";
+                action.ToolTip=key=="game_ready"?"按自动化设置的游戏预设加速、最高刷新率并清理内存":key=="silent_library"?"切换至续航预设、关闭背光并启用效率模式":("临时强冷，双扇目标 " + boostRpm + " RPM。再次点击恢复原策略");
                 action.MouseEnter+=delegate
                 {
                     action.BorderBrush=G.Red;label.Foreground=G.Red;
@@ -295,7 +465,7 @@ namespace AXION.UI.Pages
                 G.Put(commands,action,col,1);
             };
             make("game","游戏加速","game_ready",0);make("quiet","静音","silent_library",2);make("cool","强冷","cool_purge",4);
-            Tile(commands,2,5);
+            Tile(commands,2,6);
         }
         static void Mark(Button button, bool selected)
         {
@@ -318,11 +488,27 @@ namespace AXION.UI.Pages
             if (!_coord.Advanced)
             {
                 _name.Text=p.Name+"模式";
+                int boostRpm = BoardProfileRegistry.Active.FanBoostTarget100Rpm * 100;
                 _limits.Text=p.Subtitle;
                 foreach(var b in _modes) Mark(b,(string)b.Tag==p.Id);
                 Mark(_fans[0],!_coord.IsBoostActive); Mark(_fans[1],_coord.IsBoostActive);
                 _fanState.Text=_coord.Latest.ThermalOverrideActive ? "高温保护" :
-                    _coord.IsBoostActive ? "目标 5000 RPM" : "随温度调节";
+                    _coord.IsBoostActive ? ("目标 " + boostRpm + " RPM") : "随温度调节";
+                if (_masterPanel != null)
+                {
+                    bool showMaster = string.Equals(p.Id, "unleashed", StringComparison.OrdinalIgnoreCase);
+                    Visibility nextVis = showMaster ? Visibility.Visible : Visibility.Collapsed;
+                    if (_masterPanel.Visibility != nextVis)
+                    {
+                        _masterPanel.Visibility = nextVis;
+                        if (showMaster) SyncMasterSlidersFromConfig();
+                        FitHeight();
+                    }
+                    else if (showMaster && changed)
+                    {
+                        SyncMasterSlidersFromConfig();
+                    }
+                }
             }
             else
             {
@@ -346,7 +532,7 @@ namespace AXION.UI.Pages
             if(s.CpuTempC<=0) alert+="  CPU 温度暂不可用。";
             if(s.IrReductionW>0)alert+=string.Format("  机身温控正在限制功耗，PL1 目标为 {0} W。",Math.Max(15,_coord.Config.GetActivePreset().CpuPl1W-s.IrReductionW));
             _alert.Visibility=alert.Length==0?Visibility.Collapsed:Visibility.Visible;
-            _stopOgh.Visibility=_coord.Advanced && s.OghBackgroundRunning && !s.IsSimulationMode && !s.ThermalOverrideActive && !s.CoCrashGuardTripped ? Visibility.Visible:Visibility.Collapsed;
+            _stopOgh.Visibility=s.OghBackgroundRunning && !s.IsSimulationMode ? Visibility.Visible:Visibility.Collapsed;
             _notice.Text=alert.Trim();
             _notice.Foreground=s.ThermalOverrideActive?G.Red:UiFactory.AccentAmber;
             FitHeight();
@@ -378,7 +564,8 @@ namespace AXION.UI.Pages
             var buttons=G.Row();buttons.HorizontalAlignment=HorizontalAlignment.Right;
             if(presets)
             {
-                var radar=new PresetRadarChart(); double cpu=p.CpuPl1W/105.0;
+                BoardProfile bp = BoardProfileRegistry.Active;
+                var radar=new PresetRadarChart(); double cpu=p.CpuPl1W/(double)Math.Max(105, bp.Pl1MaxW);
                 double gpu=p.GpuCtgp&&p.GpuPpab?Math.Min(1,.86+Math.Max(0,p.GpuCoreOffsetMhz)/1000.0):.35;
                 radar.UpdateScores(cpu,gpu,Math.Max(.15,1-cpu*.72-(p.GpuPpab?.18:0)),Math.Max(.15,1-cpu*.65));
                 var summary=G.Columns(-1,0);
@@ -388,9 +575,66 @@ namespace AXION.UI.Pages
                 details.Children.Add(G.Label("GPU 偏移     "+p.GpuCoreOffsetMhz+" / "+p.GpuMemOffsetMhz+" MHz",13,UiFactory.TextSecondary));
                 G.Put(summary,details,1);
                 body.Children.Add(UiFactory.CreateCard(summary));
-                var input=new TextBox { Text="自定义 "+Math.Max(1,_coord.Config.Presets.Count-4),MaxLength=24,Margin=new Thickness(0,0,0,16),Padding=new Thickness(12,8,12,8),Background=UiFactory.BgCard,Foreground=Brushes.White,BorderBrush=G.Line,CaretBrush=Brushes.White };
+
+                // 已保存的自定义预设列表（支持一键切换与删除）
+                StackPanel customListBox = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+                Action rebuildCustomList = null;
+                rebuildCustomList = delegate
+                {
+                    customListBox.Children.Clear();
+                    List<PresetProfile> customs = new List<PresetProfile>();
+                    foreach (var pr in _coord.Config.Presets)
+                        if (!HardwareCoordinator.IsBuiltInPresetId(pr.Id)) customs.Add(pr);
+                    if (customs.Count == 0)
+                    {
+                        customListBox.Children.Add(G.Label("暂无已保存的自定义预设。可在下方输入名称将当前配置另存。", 12, UiFactory.TextMuted));
+                        return;
+                    }
+                    customListBox.Children.Add(G.Label("已保存的自定义预设（" + customs.Count + " 项）", 13, UiFactory.TextSecondary, true));
+                    for (int ci = 0; ci < customs.Count; ci++)
+                    {
+                        PresetProfile cp = customs[ci];
+                        DockPanel cRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+                        StackPanel cBtns = new StackPanel { Orientation = Orientation.Horizontal };
+                        Button useBtn = UiFactory.CreateSecondaryButton("切换", delegate
+                        {
+                            _coord.QueuePreset(cp.Id);
+                            dlg.Close();
+                        });
+                        useBtn.Padding = new Thickness(10, 4, 10, 4);
+                        useBtn.Margin = new Thickness(0, 0, 6, 0);
+                        Button delBtn = UiFactory.CreateDangerButton("删除", delegate
+                        {
+                            if (UiFactory.ConfirmSafetyAction(dlg, "删除自定义预设", "确认删除自定义预设「" + cp.Name + "」吗？", "确认删除"))
+                            {
+                                Result(_coord.DeleteCustomPreset(cp.Id));
+                                rebuildCustomList();
+                            }
+                        });
+                        delBtn.Padding = new Thickness(10, 4, 10, 4);
+                        cBtns.Children.Add(useBtn);
+                        cBtns.Children.Add(delBtn);
+                        DockPanel.SetDock(cBtns, Dock.Right);
+                        cRow.Children.Add(cBtns);
+                        bool isCur = string.Equals(_coord.Config.ActivePresetId, cp.Id, StringComparison.OrdinalIgnoreCase);
+                        StackPanel cInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                        cInfo.Children.Add(G.Label(cp.Name + (isCur ? "  · 当前" : ""), 13.5, isCur ? G.Red : UiFactory.TextPrimary, true));
+                        cInfo.Children.Add(G.Label(string.Format("PL1 {0}W / PL2 {1}W / TPP {2}W", cp.CpuPl1W, cp.CpuPl2W, cp.TppW), 11.5, UiFactory.TextMuted));
+                        cRow.Children.Add(cInfo);
+                        customListBox.Children.Add(UiFactory.CreateCard(cRow, new Thickness(0, 4, 0, 0), new Thickness(12, 8, 12, 8)));
+                    }
+                };
+                rebuildCustomList();
+                body.Children.Add(customListBox);
+
+                var input=new TextBox { Text="自定义 "+Math.Max(1,_coord.Config.Presets.Count-4),MaxLength=24,Margin=new Thickness(0,0,0,14),Padding=new Thickness(12,8,12,8),Background=UiFactory.BgCard,Foreground=Brushes.White,BorderBrush=G.Line,CaretBrush=Brushes.White };
                 body.Children.Add(input);
-                buttons.Children.Add(UiFactory.CreatePrimaryButton("另存为自定义预设",delegate { Result(_coord.SaveCurrentAsCustomPreset(input.Text));dlg.Close(); }));
+                buttons.Children.Add(UiFactory.CreatePrimaryButton("另存为自定义预设",delegate
+                {
+                    Result(_coord.SaveCurrentAsCustomPreset(input.Text));
+                    input.Text="自定义 "+Math.Max(1,_coord.Config.Presets.Count-4);
+                    rebuildCustomList();
+                }));
             }
             else
             {
@@ -447,7 +691,7 @@ namespace AXION.UI.Pages
                 var chip=G.Label(gpu?"GPU":"CPU",20,null,true);
                 chip.Margin=new Thickness(11,0,15,0);title.Children.Add(chip);
                 title.Children.Add(new Border { Height=16,Width=1,Margin=new Thickness(0,0,14,0),Background=UiFactory.BorderBright });
-                _model=G.Label(gpu?HardwareConstants.GpuDisplayName:HardwareConstants.CpuModelHint,14.5,UiFactory.TextSecondary);
+                _model=G.Label(gpu?HardwareConstants.GpuDisplayName:BoardProfileRegistry.Active.CpuModelHint,14.5,UiFactory.TextSecondary);
                 title.Children.Add(_model);G.Put(this,title);
                 var mid=G.Columns(-1,0);
                 var reading=G.Row();

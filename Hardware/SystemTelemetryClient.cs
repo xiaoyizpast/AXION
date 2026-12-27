@@ -71,6 +71,16 @@ namespace AXION.Hardware
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetLogicalProcessorInformationEx(int rel, IntPtr buf, ref uint len);
 
+        [DllImport("powrprof.dll", EntryPoint = "PowerSetActiveOverlayScheme")]
+        private static extern uint PowerSetActiveOverlayScheme(ref Guid overlaySchemeGuid);
+
+        [DllImport("powrprof.dll", EntryPoint = "PowerGetEffectiveOverlayScheme")]
+        private static extern uint PowerGetEffectiveOverlayScheme(out Guid effectiveOverlayGuid);
+
+        private static readonly Guid OVERLAY_POWER_SAVER = new Guid("961cc777-2547-4f9d-8174-7d86181b8a7a");
+        private static readonly Guid OVERLAY_BALANCED = Guid.Empty;
+        private static readonly Guid OVERLAY_BEST_PERF = new Guid("ded574b5-45a0-4f42-8737-46345c09c238");
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct DEVMODE
         {
@@ -145,6 +155,13 @@ namespace AXION.Hardware
         private int _cachedFullCap;
         private DateTime _lastCapRead = DateTime.MinValue;
 
+        // Windows 原生无驱 CPU 频率 (% Processor Performance) 与封装功耗 (Energy Meter / RAPL_Package0_PKG)
+        private bool _cpuFallbackInitDone;
+        private double _cpuBaseClockMhz = 2500.0;
+        private PerformanceCounter _cpuPerfCounter;
+        private PerformanceCounter _energyPowerCounter;
+        private bool _energyWarmedUp;
+
         public void ReadMemoryStatus(out double usedGb, out double totalGb, out int pct)
         {
             usedGb = 0; totalGb = 32; pct = 0;
@@ -182,6 +199,88 @@ namespace AXION.Hardware
             _prevIdle = i; _prevKernel = k; _prevUser = u;
             _hasPrevTimes = true;
             return Math.Round(pct, 1);
+        }
+
+        public static int ComputeWindowsCpuFreqMhz(double perfPct, double baseClockMhz)
+        {
+            if (perfPct <= 5.0 || perfPct > 400.0 || baseClockMhz < 800.0 || baseClockMhz > 6000.0) return 0;
+            int mhz = (int)Math.Round((perfPct / 100.0) * baseClockMhz);
+            return (mhz >= 400 && mhz <= 6500) ? mhz : 0;
+        }
+
+        public static double ConvertEnergyMeterMilliwattsToWatts(double milliwatts)
+        {
+            if (milliwatts < 500.0 || milliwatts > 300000.0) return 0.0;
+            return Math.Round(milliwatts / 1000.0, 1);
+        }
+
+        public void ReadCpuFreqAndPowerFallback(out int estFreqMhz, out double pkgWatts)
+        {
+            estFreqMhz = 0;
+            pkgWatts = 0.0;
+            EnsureCpuFallbackCounters();
+            if (_cpuPerfCounter != null)
+            {
+                try
+                {
+                    float pct = _cpuPerfCounter.NextValue();
+                    estFreqMhz = ComputeWindowsCpuFreqMhz(pct, _cpuBaseClockMhz);
+                }
+                catch { }
+            }
+            if (_energyPowerCounter != null)
+            {
+                try
+                {
+                    float mw = _energyPowerCounter.NextValue();
+                    if (_energyWarmedUp)
+                        pkgWatts = ConvertEnergyMeterMilliwattsToWatts(mw);
+                    else
+                        _energyWarmedUp = true;
+                }
+                catch { }
+            }
+        }
+
+        private void EnsureCpuFallbackCounters()
+        {
+            if (_cpuFallbackInitDone) return;
+            _cpuFallbackInitDone = true;
+            _cpuBaseClockMhz = PawnIoHal.QueryCpuBaseClockMhz();
+            try
+            {
+                _cpuPerfCounter = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", true);
+                _cpuPerfCounter.NextValue();
+            }
+            catch
+            {
+                _cpuPerfCounter = null;
+            }
+            try
+            {
+                PerformanceCounterCategory cat = new PerformanceCounterCategory("Energy Meter");
+                string[] insts = cat.GetInstanceNames();
+                string chosen = null;
+                for (int i = 0; i < insts.Length; i++)
+                {
+                    if (string.Equals(insts[i], "RAPL_Package0_PKG", StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosen = insts[i];
+                        break;
+                    }
+                    if (chosen == null && insts[i].EndsWith("_PKG", StringComparison.OrdinalIgnoreCase))
+                        chosen = insts[i];
+                }
+                if (!string.IsNullOrEmpty(chosen))
+                {
+                    _energyPowerCounter = new PerformanceCounter("Energy Meter", "Power", chosen, true);
+                    _energyPowerCounter.NextValue();
+                }
+            }
+            catch
+            {
+                _energyPowerCounter = null;
+            }
         }
 
         public BatteryTelemetry ReadBattery()
@@ -622,6 +721,11 @@ namespace AXION.Hardware
 
         public static string GetActiveWindowsPowerPlanKey()
         {
+            if (BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UsePowerOverlay)
+            {
+                string ovKey;
+                if (TryGetPowerOverlayKey(out ovKey)) return ovKey;
+            }
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,"powercfg.exe"), "/GETACTIVESCHEME")
@@ -637,15 +741,62 @@ namespace AXION.Hardware
                     string low = outTxt.ToLowerInvariant();
                     if (low.Contains(GUID_POWER_SAVER)) return "power_saver";
                     if (low.Contains(GUID_HIGH_PERF)) return "high_performance";
+                    string ovKey;
+                    if (TryGetPowerOverlayKey(out ovKey)) return ovKey;
                     return "balanced";
                 }
             }
             catch { return "balanced"; }
         }
 
+        private static bool TryGetPowerOverlayKey(out string key)
+        {
+            key = "balanced";
+            try
+            {
+                Guid cur;
+                if (PowerGetEffectiveOverlayScheme(out cur) == 0)
+                {
+                    if (cur == OVERLAY_POWER_SAVER) { key = "power_saver"; return true; }
+                    if (cur == OVERLAY_BEST_PERF) { key = "high_performance"; return true; }
+                    key = "balanced";
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TrySetPowerOverlay(string key, out string displayName)
+        {
+            Guid g = OVERLAY_BALANCED;
+            displayName = "平衡";
+            if (key == "power_saver") { g = OVERLAY_POWER_SAVER; displayName = "最佳能效"; }
+            else if (key == "high_performance") { g = OVERLAY_BEST_PERF; displayName = "最佳性能"; }
+            try
+            {
+                return PowerSetActiveOverlayScheme(ref g) == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static HardwareOpResult SetWindowsPowerPlan(string key)
         {
             if (string.IsNullOrEmpty(key)) return HardwareOpResult.Ok("保持当前电源计划");
+
+            if (BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UsePowerOverlay)
+            {
+                string ovName;
+                if (TrySetPowerOverlay(key, out ovName))
+                {
+                    AppLogger.Audit("POWER", "Windows 11 电源模式 (Power Overlay) 已切换为: " + ovName);
+                    return HardwareOpResult.Ok("Windows 电源模式已切换为：" + ovName);
+                }
+            }
+
             string guid = GUID_BALANCED;
             string name = "平衡";
             if (key == "power_saver") { guid = GUID_POWER_SAVER; name = "节能"; }
@@ -656,7 +807,7 @@ namespace AXION.Hardware
                 int rc = RunPowerCfg("/SETACTIVE " + guid);
                 if (rc != 0 && key == "high_performance")
                 {
-                    // 某些 Win11 Modern Standby 机型未激活高性能 GUID，回退创建或保持平衡并设电源滑块
+                    // 某些 Win11 Modern Standby 机型未激活高性能 GUID，回退创建或使用 Win11 Power Overlay
                     RunPowerCfg("/DUPLICATESCHEME " + guid);
                     rc = RunPowerCfg("/SETACTIVE " + guid);
                 }
@@ -664,6 +815,12 @@ namespace AXION.Hardware
                 {
                     AppLogger.Audit("POWER", "Windows 电源计划已切换为: " + name);
                     return HardwareOpResult.Ok("Windows 电源计划已切换为：" + name);
+                }
+                string fallbackOv;
+                if (TrySetPowerOverlay(key, out fallbackOv))
+                {
+                    AppLogger.Audit("POWER", "经典电源计划不可用，已回退切换 Win11 电源模式: " + fallbackOv);
+                    return HardwareOpResult.Ok("Windows 电源模式已切换为：" + fallbackOv);
                 }
                 return HardwareOpResult.Fail("切换电源计划失败（Modern Standby 机型可能仅支持平衡模式）", "rc=" + rc);
             }

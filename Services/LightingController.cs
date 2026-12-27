@@ -40,6 +40,7 @@ namespace AXION.Services
         };
 
         private readonly ILightingDevice _wmi;
+        private readonly IPerKeyKeyboardDevice _perKey;
         private readonly string _logTag;
         private readonly object _animLock = new object();
         private object _animationToken;
@@ -71,12 +72,18 @@ namespace AXION.Services
         public event Action<string[]> FrameRendered;
         public bool IsAnimationRunning { get { return _animRunning; } }
 
+        public string PerKeyDeviceSummary { get { return _perKey != null ? _perKey.DeviceSummary : ""; } }
+
         public LightingController(HpBiosWmiClient wmi)
-            : this(wmi, (tick, token, interval) => new Timer(tick, token, interval, interval)) { }
+            : this(wmi, new DojoKeyboardHidClient(), (tick, token, interval) => new Timer(tick, token, interval, interval)) { }
 
         internal LightingController(ILightingDevice device, ScheduleFrame schedule)
+            : this(device, null, schedule) { }
+
+        internal LightingController(ILightingDevice device, IPerKeyKeyboardDevice perKey, ScheduleFrame schedule)
         {
             _wmi = device;
+            _perKey = perKey;
             _logTag = device is HpBiosWmiClient ? "LIGHT" : "TEST_LIGHT";
             _schedule = schedule;
         }
@@ -90,6 +97,12 @@ namespace AXION.Services
                 _lastTempBand = -1;
                 _writeFault = false;
                 int bright = cfg.Enabled ? Math.Max(0, Math.Min(100, cfg.BrightnessPct)) : 0;
+
+                BoardProfile bp = BoardProfileRegistry.Active;
+                bool dualPerKeyMode = bp != null && bp.HasPerKeyRgb && _perKey != null;
+                if (dualPerKeyMode)
+                    return ApplyDualPerKeyAndLightBar(cfg, bright, simulated, wdlEnabled);
+
                 HardwareOpResult result;
                 if (bright > 0 && cfg.UseDojoAnimation)
                 {
@@ -115,6 +128,85 @@ namespace AXION.Services
                     result.UserMessage += "（Windows 动态光效可能接管键盘）";
                 return result;
             }
+        }
+
+        private HardwareOpResult ApplyDualPerKeyAndLightBar(LightingConfig cfg, int bright, bool simulated, bool wdlEnabled)
+        {
+            bool kbWant = bright > 0 && cfg.EnablePerKeyKeyboard;
+            bool barWant = bright > 0 && cfg.EnableChassisLightBar;
+
+            if (simulated)
+            {
+                if (bright > 0 && cfg.UseDojoAnimation && (kbWant || barWant))
+                {
+                    HardwareOpResult simAnim = StartAnimation(cfg, bright, true);
+                    _status = string.Format("模拟预览 · 键盘{0} / D面灯带{1}", kbWant ? "开" : "关", barWant ? "开" : "关");
+                    return simAnim;
+                }
+                _status = bright == 0 ? (cfg.Enabled ? "亮度为 0%" : "键盘与灯带已关闭")
+                    : string.Format("模拟 · 单键键盘{0} / D面灯带{1}", kbWant ? "开" : "关", barWant ? "开" : "关");
+                return HardwareOpResult.Ok("[模拟] " + _status, true);
+            }
+
+            // 1. 单键 RGB 键盘通道 (Darfon 0D62:54BF MI_03 USB HID)
+            HardwareOpResult kbRes = null;
+            if (kbWant)
+            {
+                if (cfg.UseDojoAnimation)
+                {
+                    byte[,] baseRgb = ParseFourZones(cfg.ZoneHexColors, cfg.ReverseZoneOrder);
+                    kbRes = _perKey.SetHardwareAnimation(cfg.DojoEffectId, cfg.DojoSpeed, cfg.DojoDirection, cfg.DojoTheme, baseRgb, bright);
+                }
+                else
+                {
+                    byte[,] zones = ParseFourZones(cfg.ZoneHexColors, cfg.ReverseZoneOrder);
+                    kbRes = _perKey.SetFourZoneStaticColors(zones, bright);
+                }
+            }
+            else if (_perKey.EnsureConnected())
+            {
+                kbRes = _perKey.SetLightingOff();
+            }
+
+            // 2. 机身 D 面灯带通道 (BIOS WMI 0x00020009 TargetDevice.LightBar=0x00)
+            HardwareOpResult barRes;
+            if (barWant)
+            {
+                if (cfg.UseDojoAnimation)
+                    barRes = StartAnimation(cfg, bright, false);
+                else
+                    barRes = _wmi.SetFourZoneStaticColors(ParseFourZones(cfg.ZoneHexColors, cfg.ReverseZoneOrder), bright, cfg.ProtocolMode);
+            }
+            else
+            {
+                barRes = _wmi.SetLightingOff(cfg.ProtocolMode);
+            }
+
+            // 即使 D 面灯带关闭但单键键盘开启动效，也保持界面 4 区预览同步流动（纯预览不刷 WMI）
+            if (!barWant && kbWant && cfg.UseDojoAnimation && kbRes != null && kbRes.Success)
+            {
+                StartAnimation(cfg, bright, true);
+            }
+
+            bool kbOk = kbRes != null && kbRes.Success;
+            bool barOk = barRes != null && barRes.Success;
+            if (!kbOk && kbWant && !barOk && barWant)
+            {
+                _writeFault = true;
+                _status = "键盘与灯带均写入失败：" + (kbRes != null ? kbRes.UserMessage : barRes.UserMessage);
+                AppLogger.Warn(_logTag, _status, barRes.RawErrorContext);
+                return HardwareOpResult.Fail(_status);
+            }
+
+            string kbTag = kbWant ? (kbOk ? "单键键盘已同步" : "单键键盘未就绪（检查 Light Studio 占用）") : "单键键盘已关";
+            string barTag = barWant ? (barOk ? "D面灯带已同步" : "D面灯带受限") : "D面灯带已关";
+            _status = kbTag + " · " + barTag;
+            if (kbWant && !kbOk)
+            {
+                AppLogger.Warn(_logTag, kbRes != null ? kbRes.UserMessage : "单键键盘 HID 写入失败");
+            }
+            string msg = _status + (wdlEnabled ? "（Windows 动态光效可能接管键盘）" : "");
+            return HardwareOpResult.Ok(msg);
         }
 
         public void StopAnimation()
@@ -474,7 +566,12 @@ namespace AXION.Services
             {
                 byte[,] rgb = new byte[4, 3];
                 FillAll(rgb, r, g, b);
-                _wmi.SetFourZoneStaticColors(rgb, cfg.BrightnessPct, cfg.ProtocolMode);
+                BoardProfile bp = BoardProfileRegistry.Active;
+                bool dual = bp != null && bp.HasPerKeyRgb && _perKey != null;
+                if (!dual || cfg.EnableChassisLightBar)
+                    _wmi.SetFourZoneStaticColors(rgb, cfg.BrightnessPct, cfg.ProtocolMode);
+                if (dual && cfg.EnablePerKeyKeyboard)
+                    _perKey.SetFourZoneStaticColors(rgb, cfg.BrightnessPct);
             }
         }
 
@@ -513,7 +610,12 @@ namespace AXION.Services
 
         public void Dispose()
         {
-            lock (_animLock) { _disposed = true; StopAnimation(); }
+            lock (_animLock)
+            {
+                _disposed = true;
+                StopAnimation();
+                if (_perKey != null) { try { _perKey.Dispose(); } catch { } }
+            }
         }
     }
 }

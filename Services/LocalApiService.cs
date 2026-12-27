@@ -90,10 +90,12 @@ namespace AXION.Services
                 else
                 {
                     TelemetrySnapshot s = _getSnapshot();
+                    BoardProfile bp = BoardProfileRegistry.Active;
                     body = js.Serialize(new
                     {
                         app = "AXION",
-                        profile = HardwareConstants.ExpectedBoardId,
+                        profile = bp != null ? bp.BoardId : HardwareConstants.ExpectedBoardId,
+                        profileStatus = bp != null ? bp.Status : "verified",
                         simulation = s.IsSimulationMode,
                         admin = s.IsAdministrator,
                         cpuTempC = s.CpuTempC,

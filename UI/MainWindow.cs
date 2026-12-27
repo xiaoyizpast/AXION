@@ -176,7 +176,7 @@ namespace AXION.UI
             if (_coord.Advanced) AddPage(links,"perf","性能调节",_perfPage);
             if (_coord.Advanced) AddPage(links,"gpu","显卡与电池",_gpuBatPage);
             if (_coord.Advanced) AddPage(links,"auto","自动化",_autoPage);
-            AddPage(links,"light","键盘灯光",_lightPage);
+            AddPage(links,"light",BoardProfileRegistry.Active.LightingNavTitle,_lightPage);
             if (_coord.Advanced) AddPage(links,"tools","工具箱",_toolsPage);
             StackPanel footer = new StackPanel();
             Graphite.Put(_rail,footer,0,2);
@@ -295,8 +295,8 @@ namespace AXION.UI
             device.Margin=new Thickness(16,17,0,18);
             device.Children.Add(Graphite.Icon("laptop",25));
             var model=new StackPanel { Margin=new Thickness(13,0,0,0) };
-            model.Children.Add(Graphite.Label(HardwareConstants.DeviceLabel,15,null,true));
-            model.Children.Add(Graphite.Label(HardwareConstants.ExpectedBoardId,13,UiFactory.TextMuted));
+            model.Children.Add(Graphite.Label(BoardProfileRegistry.Active.DeviceLabel,15,null,true));
+            model.Children.Add(Graphite.Label(BoardProfileRegistry.Active.SidebarBadge,13,UiFactory.TextMuted));
             device.Children.Add(model);
             var panel=new Border { BorderThickness=new Thickness(0,1,0,0), BorderBrush=Graphite.Line, Child=device };
             _collapse.Add(panel); footer.Children.Add(panel);
@@ -618,7 +618,7 @@ namespace AXION.UI
                 if (!_coord.BoardVerified || _coord.Isolated) return;
                 bool unlock = _coord.IsSimulationMode;
                 if (!UiFactory.ConfirmSafetyAction(this,unlock ? "切换到实机控制" : "转入模拟模式",
-                    unlock ? "重启后将使用独立的实机配置并允许操作 8F06 硬件。模拟期间的修改不会带入实机。" :
+                    unlock ? ("重启后将使用独立的实机配置并允许操作 " + BoardProfileRegistry.Active.BoardId + " 硬件。模拟期间的修改不会带入实机。") :
                     "将关闭硬件会话并以模拟模式重启。模拟配置单独保存。","确认重启")) return;
                 string exe = Process.GetCurrentProcess().MainModule.FileName;
                 ProcessStartInfo psi = new ProcessStartInfo(exe)

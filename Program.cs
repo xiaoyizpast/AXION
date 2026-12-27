@@ -81,6 +81,8 @@ namespace AXION
             bool unlockLive = false;
             bool startInTray = false;
             bool waitSingleInstance = false;
+            bool simAdvanced = false;
+            string simBoardId = null;
             string captureDir = null;
 
             for (int i = 0; i < args.Length; i++)
@@ -92,12 +94,26 @@ namespace AXION
                 else if (a == "--remember-sim") { rememberSim=true; forceSim=true; }
                 else if (a == "--tray") startInTray = true;
                 else if (a == "--wait-single-instance") waitSingleInstance = true;
+                else if (a == "--sim-advanced") { simAdvanced = true; forceSim = true; }
+                else if ((a == "--sim-board" || a == "--board") && i + 1 < args.Length)
+                {
+                    simBoardId = args[i + 1].Trim().ToUpperInvariant();
+                    forceSim = true;
+                    i++;
+                }
                 else if (a == "--capture-preview" && i + 1 < args.Length)
                 {
                     captureDir = args[i + 1];
                     forceSim = true;
                     i++;
                 }
+            }
+
+            bool pinnedSimBoard = !string.IsNullOrEmpty(simBoardId) && BoardProfileRegistry.PinSimulatedBoard(simBoardId);
+            if (pinnedSimBoard)
+            {
+                ConfigStore.SuppressDiskWrites = true;
+                forceSim = true;
             }
 
             if (!runSelfTest && string.IsNullOrEmpty(captureDir)) AppLogger.Initialize();
@@ -139,10 +155,10 @@ namespace AXION
                 return 3;
             }
 
-            // 3. 常规桌面模式：单实例互斥保护（提权交接时等待旧实例退出；重复启动则直接唤醒已运行主窗口！）
+            // 3. 常规桌面模式：单实例互斥保护（指定 --sim-board 时使用独立预览互斥体，支持与本机实机版并排运行互不干扰）
             bool createdNew;
-            // Do not allow a legacy controller and AXION to drive the same embedded controller.
-            using (Mutex singleInst = new Mutex(false, @"Local\Omen8F06Hub_SingleInstance", out createdNew))
+            string mutexName = pinnedSimBoard ? (@"Local\AXION_SimPreview_" + simBoardId) : @"Local\Omen8F06Hub_SingleInstance";
+            using (Mutex singleInst = new Mutex(false, mutexName, out createdNew))
             {
                 bool acquired = false;
                 try
@@ -171,22 +187,30 @@ namespace AXION
 
                 try
                 {
-                    AppConfig cfg = ConfigStore.Load();
+                    var envPre = pinnedSimBoard ? new AXION.Hardware.EnvironmentConflictInfo { BoardProduct = simBoardId }
+                        : new AXION.Hardware.SystemTelemetryClient().ReadEnvironmentConflicts();
+                    if (!pinnedSimBoard && HardwareCoordinator.IsSupportedBoard(envPre.BoardProduct))
+                        BoardProfileRegistry.SelectBoard(envPre.BoardProduct);
+                    AppConfig cfg = pinnedSimBoard ? new AppConfig { ForceSimulationMode = true, ActivePresetId = "unleashed", StandardPresetId = "unleashed" } : ConfigStore.Load();
+                    if (pinnedSimBoard && simAdvanced)
+                    {
+                        cfg.AdvancedModeEnabled = true;
+                        cfg.AcceptedWarningVersion = AppConfig.ConsentRevision;
+                    }
                     if (!forceSim && (unlockLive || !cfg.ForceSimulationMode) && !HardwareCoordinator.CheckIsAdministrator())
                     {
-                        var env = new AXION.Hardware.SystemTelemetryClient().ReadEnvironmentConflicts();
-                        if (HardwareCoordinator.IsSupportedBoard(env.BoardProduct))
+                        if (HardwareCoordinator.IsSupportedBoard(envPre.BoardProduct))
                             return RequestAdministratorSession(startInTray);
                     }
-                    if (rememberSim || (unlockLive && !forceSim && cfg.ForceSimulationMode && HardwareCoordinator.CheckIsAdministrator()))
+                    if (!pinnedSimBoard && (rememberSim || (unlockLive && !forceSim && cfg.ForceSimulationMode && HardwareCoordinator.CheckIsAdministrator())))
                     {
                         cfg.ForceSimulationMode = rememberSim;
                         string saveErr;
                         ConfigStore.Save(cfg, out saveErr);
                     }
-                    _coordinator = new HardwareCoordinator(cfg, forceSim, false, true);
+                    _coordinator = new HardwareCoordinator(cfg, forceSim, false, !pinnedSimBoard);
                     if (unlockLive && !forceSim && _coordinator.IsSimulationMode)
-                        throw new InvalidOperationException("未确认 8F06 主板或缺少管理员权限，未接管硬件。");
+                        throw new InvalidOperationException("未确认受支持主板（" + BoardProfileRegistry.GetSupportedBoardsSummary() + "）或缺少管理员权限，未接管硬件。");
                     _coordinator.SessionAborted += delegate(string reason)
                     {
                         var app=_app;

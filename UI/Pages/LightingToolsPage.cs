@@ -65,11 +65,17 @@ namespace AXION.UI.Pages
             };
 
             LightingConfig lcfg = _coord.Config.Lighting;
+            BoardProfile bp = BoardProfileRegistry.Active;
+            bool chassisLightBarOnly = bp != null && bp.WmiControlsChassisLightBarOnly;
             StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // 标题 + 即时生效总开关
             StackPanel titleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14), VerticalAlignment = VerticalAlignment.Center };
-            titleRow.Children.Add(new TextBlock { Text = "键盘背光", FontSize = 16, FontWeight = FontWeights.Bold, Foreground = UiFactory.TextPrimary, Margin = new Thickness(0, 0, 16, 0) });
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = chassisLightBarOnly ? "键盘与机身灯带" : "键盘背光",
+                FontSize = 16, FontWeight = FontWeights.Bold, Foreground = UiFactory.TextPrimary, Margin = new Thickness(0, 0, 16, 0)
+            });
             _lightToggle = UiFactory.CreateToggle("", lcfg.Enabled);
             _lightToggle.Click += delegate
             {
@@ -114,7 +120,36 @@ namespace AXION.UI.Pages
             };
             root.Children.Add(_wdlBanner);
 
-            // 1. 4 区真实键帽键盘卡片
+            if (bp != null && bp.HasPerKeyRgb)
+            {
+                Grid dualGrid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+                dualGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                dualGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                CheckBox kbChanToggle = UiFactory.CreateToggle("", lcfg.EnablePerKeyKeyboard);
+                kbChanToggle.Click += delegate
+                {
+                    _coord.Config.Lighting.EnablePerKeyKeyboard = (kbChanToggle.IsChecked == true);
+                    PushLightingNow(true);
+                };
+                Border cKb = UiFactory.CreateSettingRowCard("\uE765", "单键 RGB 键盘 (Darfon 0D62:54BF)",
+                    "原生 USB HID (MI_03) 协议直控全键静态色与 60fps 硬件动效（若被 Light Studio 占用请先关闭）", kbChanToggle, new Thickness(0, 0, 6, 0));
+
+                CheckBox barChanToggle = UiFactory.CreateToggle("", lcfg.EnableChassisLightBar);
+                barChanToggle.Click += delegate
+                {
+                    _coord.Config.Lighting.EnableChassisLightBar = (barChanToggle.IsChecked == true);
+                    PushLightingNow(true);
+                };
+                Border cBar = UiFactory.CreateSettingRowCard("\uE790", "机身 D 面灯带 (BIOS WMI)",
+                    "通过 WMI LightBar (0x00) 独立控制机身底部灯带，可单独关闭灯带仅留键盘灯", barChanToggle, new Thickness(6, 0, 0, 0));
+
+                Grid.SetColumn(cKb, 0); Grid.SetColumn(cBar, 1);
+                dualGrid.Children.Add(cKb); dualGrid.Children.Add(cBar);
+                root.Children.Add(dualGrid);
+            }
+
+            // 1. 4 区真实键帽 / 机身灯带卡片
             StackPanel kbCard = new StackPanel();
             StackPanel protoRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _protoCombo = new ComboBox { Width = 206, Margin = new Thickness(0, 0, 8, 0) };
@@ -125,7 +160,8 @@ namespace AXION.UI.Pages
             _protoCombo.SelectionChanged += delegate { if (!_suppressApply) PushLightingNow(true); };
             if (coord.Advanced) protoRight.Children.Add(_protoCombo);
             protoRight.Children.Add(UiFactory.CreatePrimaryButton("重发灯效", delegate { PushLightingNow(true); }));
-            kbCard.Children.Add(UiFactory.CreateCardHeader("\uE790", "四区灯光预览", protoRight));
+            kbCard.Children.Add(UiFactory.CreateCardHeader("\uE790",
+                chassisLightBarOnly ? "键盘与 D 面灯带四区同步调色" : "四区灯光预览", protoRight));
 
             _keyboard = new RealisticKeyboardMockup();
             _keyboard.Margin = new Thickness(0, 0, 0, 12);
