@@ -1,89 +1,94 @@
 # AXION · 轴子
 
-**Windows 笔记本性能控制台** · `1.4.0` 正式版 · Windows x64 · .NET Framework 4.8 · MIT
+**HP OMEN 多主板 Windows 性能控制台** · `v1.4.0` · Windows x64 · .NET Framework 4.8 · MIT
 
-AXION 把 CPU 与 GPU 温度、双风扇转速、性能档位和键盘灯光放在一个窗口里。日常使用可以让 BIOS 自动控扇，需要快速散热时再开启强冷。手动调速、风扇曲线和功耗调节放在高级模式中。
+AXION 将 CPU/GPU 实时遥测、双风扇调速、四档性能调度、功耗预算（PL1 / PL2 / TPP）、显卡 MUX 切换与键盘/灯带控制集成于单一轻量桌面窗口中。日常使用可交由 BIOS 自动控扇，高负载时一键开启强冷；手动定速、自定义风扇曲线与深度功耗调校置于高级模式并配有独立后台温控守护。
 
-**当前支持多主板档案：HP OMEN 16 (`8F06`，已验证)、HP OMEN MAX 16 2025 (`8D41`，实验性) 与 HP OMEN 16 2025 / 暗影精灵 11 Intel (`8D3F`，实验性)。** 详见 [多主板硬件档案对比](docs/BOARD_PROFILES.md)。同系列笔记本可能使用不同主板。首次使用请先阅读 [使用风险与免责条款](DISCLAIMER.md)，不确定机型时使用模拟模式。
-
-[使用指南](docs/GUIDE.md) · [多主板档案](docs/BOARD_PROFILES.md) · [构建与验证](#构建与验证) · [贡献者](#贡献者) · [许可证](LICENSE)
+[下载最新版](https://github.com/xiaoyizpast/AXION/releases/latest) · [适配进度](#适配进度与支持机型) · [使用指南](docs/GUIDE.md) · [多主板档案](docs/BOARD_PROFILES.md) · [构建与验证](#构建与验证) · [贡献者](#贡献者) · [免责条款](DISCLAIMER.md)
 
 ![AXION 普通模式总览，显示四档调度、两条温度曲线和自动与强冷两个风扇选项。截图使用模拟数据。](docs/overview.png)
 
-## 先确认机型
+## 适配进度与支持机型
 
-在 PowerShell 中运行以下只读命令，无需管理员权限。只需查看主板型号和 BIOS 版本，反馈问题时请勿附上设备序列号。
+同系列暗影精灵笔记本可能搭载不同主板，首次实机使用前请先核对主板 ID 与 [使用风险与免责条款](DISCLAIMER.md)。不确定机型时，请先通过模拟模式体验界面。
+
+| 主板 ID | 适配状态 | 对应机型与参考配置 | 功耗墙 (`PL1/PL2` · `TPP`) | 风扇与散热 | 灯光与显卡切换 |
+| --- | --- | --- | --- | --- | --- |
+| **`8F06`** | **已验证 (`verified`)** | HP OMEN 16 锐龙版 (`16-ap1xxx`, BIOS `F.04`)<br/>R9 9955HX + RTX 5060 / 5070 Laptop | `15–105 W`<br/>`60–102 W` | 双扇 `5400 RPM`<br/>支持逆转除尘 | 四区 RGB（Dojo/Basic 9 种动效）<br/>支持混合 / 独显直连 / 纯核显 |
+| **`8D41`** | **实验性 · 实机联调通过** | HP OMEN MAX 16 2025 (`16-ah0xxx`, BIOS `F.24`)<br/>Core Ultra 9 275HX + RTX 5070 Ti (`80/140 W`) | `15–160 W`<br/>`95–240 W` | 双扇 `6000 / 5800 RPM`<br/>原生 `GM27(1)` 强冷 · 除尘锁定 | **双路独立控制**：Darfon HID 单键 RGB + WMI D 面灯带<br/>支持 **Advanced Optimus (`2`)** |
+| **`8D3F`** | **实验性 · 实机联调通过** | HP OMEN 16 / 暗影精灵 11 酷睿版 (`16-am0xxx`, BIOS `F.13`)<br/>i7-14650HX + RTX 5060 (`80/115 W`) | `15–150 W`<br/>`45–195 W` | 双扇 `5300 RPM`<br/>原生 `GM27(1)` 强冷 · 无逆转除尘 | **全键盘单色白光背光**（开关 + 亮度）<br/>支持 **Advanced Optimus (`2`)** |
+
+> 详细硬件字节对照与协议说明见 [多主板硬件档案对比](docs/BOARD_PROFILES.md)。
+
+### 查看本机主板与 BIOS 版本
+
+在 PowerShell 中运行以下只读命令（无需管理员权限；反馈问题时请勿附上设备序列号）：
 
 ```powershell
 Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer, Product
 Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 ```
 
-| 检查项 | 当前支持范围 |
-| --- | --- |
-| 主板与固件 | **`8F06`（已验证）**：HP OMEN 16 (`16-ap1xxx`，实测 BIOS `F.04`)；**`8D41`（实验性）**：HP OMEN MAX 16 2025 (`16-ah0xxx`，BIOS `F.24`)；**`8D3F`（实验性）**：HP OMEN 16 2025 / 暗影精灵 11 Intel (`16-am0xxx`，实测 BIOS `F.13`) |
-| 参考硬件 | `8F06`：AMD Ryzen 9 9955HX + RTX 5060/5070 Laptop；`8D41`：Intel Core Ultra 9 275HX + RTX 5070 Ti Laptop (`80/140W`，6000 RPM)；`8D3F`：Intel Core i7-14650HX + RTX 5060 Laptop (`80/115W`，5300 RPM)，Intel MSR 严格只读，支持 Advanced Optimus (`2`) |
-| 机型适配采集 | 其他 OMEN 主板可运行 `scripts/Run-AXION-Hardware-Probe.bat` 进行 100% 只读硬件采集提交档案 |
-| 分机型更新 | 「设置 → 软件更新」按当前主板 ID 与通道（`verified` / `experimental`）自动筛选 Release，已验证机型默认不接收其他机型或实验性预发布 |
-| 系统 | Windows x64，需 .NET Framework 4.8。实机模式需要管理员权限；Modern Standby 机型自动兼容 Win11 Power Overlay 电源模式 |
-| 风扇和灯光 | 使用 HP BIOS WMI。`8F06` 支持四区 Dojo/Basic 灯效与逆转除尘；`8D41` 支持 Darfon USB HID (`0D62:54BF MI_03`) 单键 RGB 键盘与 BIOS WMI D 面灯带双路独立控制；`8D3F` 支持全键盘单色白光背光开关与亮度调节（无分区、无灯带、无逆转除尘） |
-| CPU 传感器 | 优先使用 [PawnIO](https://pawnio.eu/)（AMD 用 `AMDFamily17.bin` + `RyzenSMU.bin`；Intel 用只读 `IntelMSR.bin`），缺失时自动回退 Windows 原生无驱 `% Processor Performance` + `Energy Meter (RAPL)` 与 ACPI 温区 |
-| GPU 传感器 | 通过 NVIDIA 驱动提供的 NVML 读取。独显直连时要求有有效的 GPU 温度 |
+- **申请适配新机型**：其他 HP OMEN / Victus 主板可运行 `scripts/Run-AXION-Hardware-Probe.bat` 生成 100% 只读硬件采集包提交 Issue，协助扩充主板档案。
 
-安装包不附带 PawnIO 或自研内核驱动。CPU 直读失败时，程序会尝试读取固件温区。该温区与 CPU 核心温度的对应关系尚未充分验证。请勿仅凭备用读数设置低转速曲线。
+## 核心能力与运行机制
+
+| 模块 | 说明 |
+| --- | --- |
+| **系统与权限** | Windows x64，依赖系统自带 .NET Framework 4.8。实机模式需要管理员权限；S0 现代待机机型（`8D41` / `8D3F`）自动启用 Win11 Power Overlay 电源联动 |
+| **防冲突与一键暂止** | 自动检测 OGH 后台进程与 `HPOmenCap` 系统服务，首页提供一键暂止入口，避免多软件同时抢控风扇与功耗；冷启动自动同步当前预设功耗 |
+| **CPU 遥测与 PawnIO** | 随包内置官方签名 [PawnIO](https://pawnio.eu/) 模块（`modules\AMDFamily17.bin` / `RyzenSMU.bin` / `IntelMSR.bin`，Intel 严格只读），不含驱动本体；安装官方驱动后支持在「设置与诊断」免重启热重连，未安装时自动回退 Windows 原生无驱 `% Processor Performance` + `Energy Meter (RAPL)` 遥测 |
+| **GPU 遥测** | 通过 NVIDIA 驱动自带 NVML 动态读取型号、温度、功耗、核心频率与默认/最大 TGP |
+| **分机型软件内更新** | 「设置 → 检查更新」按当前主板 ID 与通道（`verified` / `experimental`）自动筛选 GitHub Release 并强制校验 SHA-256，已验证机型默认不误收实验版 |
+| **配置完全隔离** | 实机配置、模拟配置与日志按主板独立保存于 `%LOCALAPPDATA%\AXION\Profiles\HP-<BoardId>`（如 `HP-8F06`、`HP-8D41`、`HP-8D3F`），绝不跨机型混用 |
 
 ## 第一次运行
 
 | 目的 | 操作 |
 | --- | --- |
-| 先看界面 | 完整解压便携包，运行 `Run-AXION-Sim.bat`，或执行 `.\AXION.exe --sim`。确认标题栏显示「模拟模式」 |
-| 实机使用 | 核对主板，退出其他控扇程序，再运行 `AXION.exe`。匹配机型上可能弹出管理员授权。需要从强制模拟切回实机时使用 `Run-AXION-Admin.bat` |
-| 安装到系统 | 使用安装版，默认安装到 `Program Files\AXION`。如果只想预览界面，请使用便携版模拟入口 |
-| 停止控制 | 先选「自动」，确认转速与温度正常，再从托盘菜单退出。默认点击窗口关闭按钮会保留后台监控 |
+| **安全预览界面** | 解压便携包后双击 `Run-AXION-Sim.bat`（或指定机型模拟：`Run-AXION-Sim-8D41.bat` / `Run-AXION-Sim-8D3F.bat`），确认标题栏显示「模拟模式」 |
+| **实机使用** | 确认主板在支持列表内，退出或暂止其他控扇软件，再运行 `AXION.exe`（从强制模拟切回实机请用 `Run-AXION-Admin.bat`） |
+| **安装到系统** | 运行 `AXION-Setup-v1.4.0-x64.exe`，默认安装到 `Program Files\AXION` 并自带 `modules\` 模块目录 |
+| **安全退出** | 先切回「自动」控扇，确认转速与温度正常后再从托盘菜单退出（直接点右上角关闭默认最小化至托盘） |
 
-从 GitHub 下载的源码压缩包需要先[本地构建](#构建与验证)。当前版本的应用和安装器尚未签名。只运行来源可信的文件，不要为安装或运行 AXION 关闭 Windows 安全功能。
+> 当前发行版未进行商业代码签名，请仅从本仓库 [Releases](https://github.com/xiaoyizpast/AXION/releases) 下载并核对 `SHA256SUMS.txt`，切勿为此关闭 Windows 安全防护。
 
 ## 普通模式与高级模式
 
-- **普通模式**提供系统总览、键盘灯光和设置。节能使用平衡固件模式搭配 Windows 节能计划，平衡、狂暴、大师对应 L2、L7、L8。Windows 缺少相应电源计划时，切换可能只完成一部分。
-- **强冷**临时请求双扇约 5000 RPM。再次点击会恢复原策略，选择「自动」会请求 BIOS 接管。请查看两把风扇的实测转速。
-- **高级模式**在设置中开启。阅读免责条款和硬件风险警告，分别确认后重启。此模式提供手动转速、自定义曲线、功耗与频率调校等功能。Win 键锁每次启动默认关闭。
-- **后台守护**随实机会话启动。任务管理器里出现两个 `AXION.exe` 属正常现象。主进程负责采样与调速，守护进程在检测到主进程异常时尝试恢复自动控扇。驱动或固件无响应时，恢复可能失败。
+- **普通模式**：提供系统总览、四档切换（节能 / 平衡 / 狂暴 / 大师）、大师模式基础功耗滑条、自动/强冷风扇控制、对应机型的键盘/灯带控制与软件更新。
+- **强冷**：按当前主板硬件上限触发全速散热（`8F06` 5400 RPM、`8D41` 原生 `GM27(1)` 6000/5800 RPM、`8D3F` 原生 `GM27(1)` 5300 RPM）；再次点击或切换「自动」即交还 BIOS 控扇。
+- **高级模式**：在设置中阅读免责条款与风险提示并双确认重启后开启，解锁手动精准定速、自定义温控曲线、自定义性能预设增删、功耗墙与频率/显卡高级调节。Win 键锁每次启动默认关闭。
+- **双进程后台守护**：实机会话自动伴随独立守护进程运行（任务管理器中可见两个 `AXION.exe` 属正常现象），主进程异常退出时自动尝试恢复 BIOS 自动控扇。
 
-完整的档位映射、温控保护、灯效通道与故障处理见[使用指南](docs/GUIDE.md)。
+完整档位映射、温控保护与故障排查请见 [使用指南](docs/GUIDE.md)。
 
-## 从 OMEN 8F06 Hub 升级
+## 从旧版 OMEN 8F06 Hub 升级
 
-1. 如果旧版曾启用登录自启，先在旧版设置中关闭。通过托盘菜单退出旧版，等待其交还风扇控制。
-2. 备份 `%LOCALAPPDATA%\Omen8F06Hub`。AXION 在新配置缺失时会读取对应的旧版灯效和预设，原文件保留。新旧版本不能同时控扇。
-3. 首次迁移后，高级模式、启动负压、游戏自动锁键和本地 HTTP 接口均关闭。重新确认高级模式前，请先核对原有调校与自动化设置。
-
-实机配置、模拟配置和日志按主板独立保存在 `%LOCALAPPDATA%\AXION\Profiles\HP-<BoardId>`（如 `HP-8F06`、`HP-8D41`、`HP-8D3F`）下的 `config.json`、`simulation.json` 和 `logs\`，绝不跨机型混用。卸载会保留这些文件。
+1. 若旧版曾开启登录自启，请先在旧版设置中关闭并从托盘彻底退出，确认风扇控制已交还。
+2. 建议备份 `%LOCALAPPDATA%\Omen8F06Hub`。`8F06` 机型首次启动会在新配置缺失时自动迁移旧版灯效与预设（不继承高级模式与启动负压），其他主板不读取旧版目录。
 
 ## 构建与验证
 
-在 Windows x64 上安装 .NET Framework 4.8，使用 Windows PowerShell 进入源码根目录。构建脚本调用系统的 64 位 C# 编译器，无需还原 NuGet 包。
+环境要求：Windows x64 + .NET Framework 4.8（调用系统自带 64 位 `csc.exe`，零 NuGet 依赖）。
 
 ```powershell
-# 仅编译控制台并打开模拟界面
+# 编译主程序并打开模拟界面
 .\build.ps1
 .\AXION.exe --sim
 ```
 
-退出模拟程序后，运行以下命令生成并检查安装器、便携包和校验文件。
+打包安装程序、便携压缩包并运行全套本地验收（比对版本号、SHA-256、嵌入式主板档案、双守护退出码、28 组自动化自检与 WPF 渲染烟雾测试，不会写入实体硬件）：
 
 ```powershell
 .\build-installer.ps1
 .\verify-release.ps1
 ```
 
-产物位于 `dist\`。验收脚本比对文件版本、SHA-256、安装器资源和便携包内容，运行隔离自检并生成 `selftest_report.txt`。此流程不会安装驱动或接管实体风扇。
-
 ## 验证范围与问题反馈
 
-当前版本包含 28 组自动化自检（含三主板 `8F06`/`8D41`/`8D3F` 护栏、Darfon `0D62:54BF` 单键键盘 HID 构帧、单色白光背光模式、无驱 CPU 遥测、自定义预设增删与分机型更新路由）和 WPF 页面渲染检查。`1.4.0` 新增 `8D3F`（HP OMEN 16 2025 / 暗影精灵 11 Intel，`i7-14650HX` + `RTX 5060`）完整实机联调支持（`15–150 W` PL1/PL2、`45–195 W` TPP、`5300 RPM` 强冷与手动定速、Advanced Optimus、单色白光键盘背光与独立配置隔离），并保留内置官方签名 PawnIO 模块与 `8D41` 控扇/功耗修复。单轮实测无法排除偶发故障，手动曲线、过热保护和异常恢复仍需更多实机验证。
+当前版本包含 **28 组自动化自检**（覆盖三主板 `8F06`/`8D41`/`8D3F` 边界与隔离护栏、Darfon `0D62:54BF` 单键 HID 构帧、单色白光背光路径、Intel 只读 MSR 解码、无驱 CPU 遥测、自定义预设增删与分机型更新路由）与 WPF 全页面渲染烟雾测试。
 
-如需反馈，请附上版本号、主板型号、BIOS 版本、供电状态、当前档位、复现步骤以及目标和实测 RPM。日志请仅截取相关片段，并隐去用户名、路径、序列号及其他个人信息。若风扇持续无响应或温度异常，优先停止高负载，不要为复现问题反复施加负载。
+反馈问题时请附上：AXION 版本号、主板 ID、BIOS 版本、供电状态、当前档位、复现步骤以及目标与实测 RPM，并隐去设备序列号和个人路径。若遇风扇持续无响应或温度异常，请第一时间停止高负载并切回「自动」。
 
 ## 贡献者
 
@@ -121,4 +126,4 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 ## 许可与致谢
 
-AXION 为独立第三方项目，与 HP 等厂商无官方隶属关系。项目采用 [MIT 许可证](LICENSE)。感谢 [OmenXHub](https://github.com/MasonDye/OmenXHub)、OmenSuperHub、OmenMon、OmenCore 与 [PawnIO](https://pawnio.eu/) 社区的工作。
+AXION 为独立第三方开源项目，与 HP、HyperX、OMEN、AMD、Intel、NVIDIA 或 Microsoft 无官方隶属关系。本项目采用 [MIT 许可证](LICENSE)。感谢 [OmenXHub](https://github.com/MasonDye/OmenXHub)、OmenSuperHub、OmenMon、OmenCore 与 [PawnIO](https://pawnio.eu/) 社区的开源工作。
