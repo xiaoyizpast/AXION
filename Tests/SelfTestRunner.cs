@@ -412,8 +412,8 @@ namespace AXION.Tests
         // Deterministic device and timer. The lighting tests never instantiate the WMI client.
         private sealed class TestKeyboard : ILightingDevice
         {
-            public bool RejectDojo, RejectBasic, RejectFrame, Busy;
-            public int DojoWrites, BasicWrites, Frames, Protocol, Interval, BrightnessWrites;
+            public bool RejectDojo, RejectBasic, RejectFrame, Busy, AllowOff;
+            public int DojoWrites, BasicWrites, Frames, Protocol, Interval, BrightnessWrites, OffWrites;
             public byte[,] First;
             public Action Tick;
 
@@ -424,7 +424,12 @@ namespace AXION.Tests
                 return null;
             }
 
-            public HardwareOpResult SetLightingOff(int mode) { throw new Exception("未请求关灯"); }
+            public HardwareOpResult SetLightingOff(int mode)
+            {
+                if (!AllowOff) throw new Exception("未请求关灯");
+                OffWrites++;
+                return HardwareOpResult.Ok("off");
+            }
             public HardwareOpResult SetLightingBrightness(int pct)
             {
                 BrightnessWrites++;
@@ -808,6 +813,7 @@ namespace AXION.Tests
                 // 1. 多主板白名单与独立 Profile 目录隔离
                 Assert(BoardProfileRegistry.IsSupportedBoard("8F06")
                     && BoardProfileRegistry.IsSupportedBoard("8d41")
+                    && BoardProfileRegistry.IsSupportedBoard("8D3F")
                     && !BoardProfileRegistry.IsSupportedBoard("8F07"), "多主板白名单校验失败");
 
                 Assert(BoardProfileRegistry.SelectBoard("8D41"), "切换至 8D41 Profile 失败");
@@ -864,6 +870,44 @@ namespace AXION.Tests
                 List<string> ccFails;
                 Assert(!SafetyGuard.CheckCleanCreekPreconditions(cleanSnap, out ccFails) && ccFails.Count > 0,
                     "8D41 尚未验证逆转除尘字节，必须锁定禁止写入");
+
+                // 2c. 8D3F (暗影精灵 11 Intel / 16-am0xxx) 多主板隔离、功耗/风扇边界、2字节 GM1A 与单色白光背光校验
+                Assert(BoardProfileRegistry.SelectBoard("8D3F"), "切换至 8D3F Profile 失败");
+                BoardProfile p8d3f = BoardProfileRegistry.Active;
+                Assert(p8d3f.IsIntel && p8d3f.IsExperimental
+                    && p8d3f.Pl1MinW == 15 && p8d3f.Pl1MaxW == 150
+                    && p8d3f.Pl2MinW == 15 && p8d3f.Pl2MaxW == 150
+                    && p8d3f.TppMinW == 45 && p8d3f.TppMaxW == 195
+                    && p8d3f.FanMinNonZero100Rpm == 19 && p8d3f.FanMaxSafe100Rpm == 53 && p8d3f.FanMaxGpu100Rpm == 53
+                    && p8d3f.UseTwoByteThermalMode && p8d3f.UseNativeMaxFanForBoost
+                    && p8d3f.PostModeSwitchDelayMs == 1200 && p8d3f.SplitPowerLimitAndTppWrites
+                    && p8d3f.SupportsAdvancedOptimus && !p8d3f.CleanCreekWriteAllowed
+                    && p8d3f.UsePowerOverlay && p8d3f.IsSingleColorBacklightOnly
+                    && !p8d3f.HasPerKeyRgb && !p8d3f.HasChassisLightBar,
+                    "8D3F Profile 关键硬件参数与护栏不符");
+                Assert(ConfigStore.DataDir.EndsWith("HP-8D3F", StringComparison.OrdinalIgnoreCase), "8D3F 配置目录未隔离");
+                Assert(!ConfigStore.MayReadLegacy("8D3F", false), "8D3F 不得继承旧版 8F06 配置");
+                Assert(HpBiosWmiClient.ResolveWireThermalModeByte(ThermalMode.Unleashed_L8) == (byte)ThermalMode.Performance_L7
+                    && SafetyGuard.ValidatePowerLimits(15, 15, 45, out pl1, out pl2, out tpp, out w) && pl1 == 15 && tpp == 45
+                    && SafetyGuard.ValidatePowerLimits(150, 150, 195, out pl1, out pl2, out tpp, out w) && pl1 == 150 && tpp == 195
+                    && SafetyGuard.ValidateGraphicsModeTarget(GraphicsMode.Optimus_UnsupportedOn8F06, out muxErr)
+                    && !SafetyGuard.CheckCleanCreekPreconditions(cleanSnap, out ccFails),
+                    "8D3F 功耗/MUX/CleanCreek 护栏校验失败");
+                byte f8d3fCpu, f8d3fGpu;
+                Assert(SafetyGuard.ValidateFanTarget(53, 12, out f8d3fCpu, out f8d3fGpu, out w)
+                    && f8d3fCpu == 53 && f8d3fGpu == 19, "8D3F 风扇 1900..5300 RPM 边界校验失败");
+                TestKeyboard scWmi = new TestKeyboard { AllowOff = true };
+                using (LightingController scCtrl = new LightingController(scWmi, null))
+                {
+                    LightingConfig scCfg = new LightingConfig { Enabled = true, BrightnessPct = 80, UseDojoAnimation = true };
+                    HardwareOpResult scOn = scCtrl.Apply(scCfg, false, false);
+                    Assert(scOn.Success && scWmi.BrightnessWrites == 1 && scWmi.BasicWrites == 0 && scWmi.DojoWrites == 0,
+                        "8D3F 单色白光背光应仅调用亮度接口而不写四区 RGB/Dojo");
+                    scCfg.Enabled = false;
+                    HardwareOpResult scOff = scCtrl.Apply(scCfg, false, false);
+                    Assert(scOff.Success && scWmi.OffWrites == 1, "8D3F 关闭白光背光应调用 SetLightingOff");
+                }
+                Assert(BoardProfileRegistry.SelectBoard("8D41"), "恢复至 8D41 继续后续校验失败");
 
                 // 3. Intel 只读 MSR 解码器校验 (IA32_TEMPERATURE_TARGET / PACKAGE_THERM_STATUS / RAPL PL1/PL2)
                 int intelTemp;

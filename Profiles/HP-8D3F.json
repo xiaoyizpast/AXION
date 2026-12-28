@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "boardId": "8D3F",
+  "status": "experimental",
+  "marketingName": "HP OMEN 16 2025 (16-am0xxx / 暗影精灵 11 Intel)",
+  "referenceSku": "BM7T0PA#AB2",
+  "referenceBios": "F.13",
+  "referenceBiosDate": "2026-01-21",
+  "referenceEc": "77.34",
+  "cpuVendor": "Intel",
+  "cpuModelHint": "Intel(R) Core(TM) i7-14650HX",
+  "cpuTopology": {
+    "physicalCores": 16,
+    "logicalProcessors": 24,
+    "pCores": 8,
+    "eCores": 8,
+    "baseClockMhz": 2200,
+    "isHybrid": true
+  },
+  "gpu": {
+    "detectionMode": "nvml_dynamic",
+    "referenceModel": "NVIDIA GeForce RTX 5060 Laptop GPU",
+    "pciDeviceId": "0x2D5910DE",
+    "pciSubSystemId": "0x8D3F103C",
+    "defaultTgpW": 80,
+    "maxTgpW": 115,
+    "supportsAdvancedOptimus": true
+  },
+  "displays": {
+    "internalPanel": "MONITOR\\BOE0CD1",
+    "internalResolution": "2560x1440",
+    "internalSupportedHz": [60, 144]
+  },
+  "mux": {
+    "supportedModes": [1, 2, 3],
+    "observedDefaultMode": 2,
+    "gm28GpuMuxMaskHex": "0x0D",
+    "supportsAdvancedOptimus": true
+  },
+  "powerLimits": {
+    "source": "Live SSH probe (GM28 + GM2A readback + GM29 write verification) & OmenXHub/OmenCore cross-check",
+    "adapterRatedPowerW": 230,
+    "pl1MinW": 15,
+    "pl1MaxW": 150,
+    "pl2MinW": 15,
+    "pl2MaxW": 150,
+    "tppMinW": 45,
+    "tppMaxW": 195,
+    "irThrottleMinC": 45,
+    "irThrottleMaxC": 58,
+    "loadLineLevels": 3,
+    "observedGM2A_L2": {
+      "osptPl2W": 56,
+      "osplPl1W": 45,
+      "pl4W": 90,
+      "atppW": 30
+    },
+    "observedGM2A_L7": {
+      "osptPl2W": 130,
+      "osplPl1W": 55,
+      "pl4W": 200,
+      "atppW": 45
+    },
+    "powerPlanStrategy": "win11_power_overlay",
+    "availableClassicPlans": ["381b4222-f694-41f0-9685-ff5bb260df2e"]
+  },
+  "fan": {
+    "fanCount": 2,
+    "minNonZeroRpm": 1900,
+    "maxSafeRpm": 5300,
+    "fanMaxRpmObserved": 5208,
+    "gm28MaxFanByteHex": "0x35",
+    "supportsFanQueryGM11": true,
+    "supportsFanQueryGM2D": true,
+    "supportsFanQueryGM38": false,
+    "supportsMaxFanGM26": true,
+    "cleanCreekWriteAllowed": false,
+    "gm28DesignHexHead": "E6 00 35 01 03 C8 01 0D 2D 13 00 00 00 00 00 00"
+  },
+  "oghUiModes": ["节能", "平衡", "狂暴", "大师"],
+  "thermalModes": {
+    "status": "live_verified_via_ssh",
+    "useTwoByteThermalMode": true,
+    "useNativeMaxFanForBoost": true,
+    "balanced_L2": "0x30",
+    "performance_L7": "0x31",
+    "unleashedMappedTo": "0x31"
+  },
+  "lighting": {
+    "type": "single_color_white_backlight",
+    "wmiLM01Hex": "0x06 0x31",
+    "wmiLM04Verified": true,
+    "isSingleColorBacklightOnly": true,
+    "hasPerKeyRgb": false,
+    "hasChassisLightBar": false,
+    "wmiControlsChassisLightBarOnly": false
+  },
+  "pawnIoModules": {
+    "pawnIoInstalledOnSampleHost": true,
+    "msr": "IntelMSR.bin",
+    "smu": null
+  },
+  "verification": {
+    "readOnlyVerified": true,
+    "writeVerified": true,
+    "notes": "Live SSH verified on 8D3F (i7-14650HX + RTX 5060, BIOS F.13, EC 77.34): 2-byte GM1A(0x31), native GM27(1) boost to ~5208 RPM, manual GM2E 3500/4500 RPM exact lock, auto restore, GM29->GM2A 150W/150W/195W readback, 0x20009/0x05 white backlight toggle."
+  }
+}

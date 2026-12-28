@@ -99,6 +99,24 @@ namespace AXION.Services
                 int bright = cfg.Enabled ? Math.Max(0, Math.Min(100, cfg.BrightnessPct)) : 0;
 
                 BoardProfile bp = BoardProfileRegistry.Active;
+                bool singleColorOnly = bp != null && bp.IsSingleColorBacklightOnly;
+                if (singleColorOnly)
+                {
+                    _status = bright == 0 ? (cfg.Enabled ? "亮度为 0%，调高后恢复" : "白光背光已关闭")
+                        : string.Format("单色白光背光 · 亮度 {0}%", bright);
+                    HardwareOpResult scRes;
+                    if (simulated) scRes = HardwareOpResult.Ok("[模拟] " + _status, true);
+                    else if (bright == 0) scRes = _wmi.SetLightingOff(0);
+                    else scRes = _wmi.SetLightingBrightness(bright);
+                    if (!scRes.Success)
+                    {
+                        _writeFault = true;
+                        _status = scRes.UserMessage;
+                        AppLogger.Warn(_logTag, _status, scRes.RawErrorContext);
+                    }
+                    return scRes;
+                }
+
                 bool dualPerKeyMode = bp != null && bp.HasPerKeyRgb && _perKey != null;
                 if (dualPerKeyMode)
                     return ApplyDualPerKeyAndLightBar(cfg, bright, simulated, wdlEnabled);

@@ -67,13 +67,14 @@ namespace AXION.UI.Pages
             LightingConfig lcfg = _coord.Config.Lighting;
             BoardProfile bp = BoardProfileRegistry.Active;
             bool chassisLightBarOnly = bp != null && bp.WmiControlsChassisLightBarOnly;
+            bool singleColorOnly = bp != null && bp.IsSingleColorBacklightOnly;
             StackPanel root = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
 
             // 标题 + 即时生效总开关
             StackPanel titleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14), VerticalAlignment = VerticalAlignment.Center };
             titleRow.Children.Add(new TextBlock
             {
-                Text = chassisLightBarOnly ? "键盘与机身灯带" : "键盘背光",
+                Text = chassisLightBarOnly ? "键盘与机身灯带" : (singleColorOnly ? "键盘白光背光" : "键盘背光"),
                 FontSize = 16, FontWeight = FontWeights.Bold, Foreground = UiFactory.TextPrimary, Margin = new Thickness(0, 0, 16, 0)
             });
             _lightToggle = UiFactory.CreateToggle("", lcfg.Enabled);
@@ -158,21 +159,35 @@ namespace AXION.UI.Pages
             _protoCombo.Items.Add(new ComboBoxItem { Content = "仅 Basic (LM03+LM05)", Tag = 2 });
             _protoCombo.SelectedIndex = Math.Max(0, Math.Min(2, lcfg.ProtocolMode));
             _protoCombo.SelectionChanged += delegate { if (!_suppressApply) PushLightingNow(true); };
-            if (coord.Advanced) protoRight.Children.Add(_protoCombo);
-            protoRight.Children.Add(UiFactory.CreatePrimaryButton("重发灯效", delegate { PushLightingNow(true); }));
+            if (coord.Advanced && !singleColorOnly) protoRight.Children.Add(_protoCombo);
+            protoRight.Children.Add(UiFactory.CreatePrimaryButton(singleColorOnly ? "应用背光" : "重发灯效", delegate { PushLightingNow(true); }));
             kbCard.Children.Add(UiFactory.CreateCardHeader("\uE790",
-                chassisLightBarOnly ? "键盘与 D 面灯带四区同步调色" : "四区灯光预览", protoRight));
+                chassisLightBarOnly ? "键盘与 D 面灯带四区同步调色" : (singleColorOnly ? "单色白光键盘背光（不分区）" : "四区灯光预览"), protoRight));
+
+            if (singleColorOnly)
+            {
+                kbCard.Children.Add(new TextBlock
+                {
+                    Text = "当前机型配备全键盘单色白光背光（无 RGB 分区与机身灯带），可通过上方开关、下方亮度滑条或快捷键 Fn + F4 调节。",
+                    FontSize = 12,
+                    Foreground = UiFactory.TextSecondary,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 12)
+                });
+            }
 
             _keyboard = new RealisticKeyboardMockup();
             _keyboard.Margin = new Thickness(0, 0, 0, 12);
-            _keyboard.UpdatePreview(lcfg.ZoneHexColors, lcfg.BrightnessPct, lcfg.Enabled);
+            _keyboard.UpdatePreview(singleColorOnly ? new string[] { "#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF" } : lcfg.ZoneHexColors, lcfg.BrightnessPct, lcfg.Enabled);
             _keyboard.ZoneSelected += delegate(int z)
             {
                 _zoneHint.Text = string.Format("当前选中：区 {0}（点击下方色块即时上色，或同步到全部 4 区）", z + 1);
             };
+            if (singleColorOnly) _keyboard.Visibility = Visibility.Collapsed;
             kbCard.Children.Add(_keyboard);
 
             _zoneHint = new TextBlock { Text = "当前选中：区 1（点击下方色块即时上色，或同步到全部 4 区）", FontSize = 12, Foreground = UiFactory.TextMuted, Margin = new Thickness(0, 0, 0, 8) };
+            if (singleColorOnly) _zoneHint.Visibility = Visibility.Collapsed;
             kbCard.Children.Add(_zoneHint);
 
             WrapPanel swRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -241,6 +256,7 @@ namespace AXION.UI.Pages
                 if (_toast != null) _toast(on ? "已开启键盘背光随温度变色（冰蓝→翠绿→暖黄→炽红）" : "已关闭温度联动变色", AlertSeverity.Info);
             };
             swRow.Children.Add(_tempSyncToggle);
+            if (singleColorOnly) swRow.Visibility = Visibility.Collapsed;
             kbCard.Children.Add(swRow);
 
             // 亮度滑条（实时防抖下发，0..255 Dojo 满亮度 + LM05 同步）
@@ -323,6 +339,7 @@ namespace AXION.UI.Pages
             dojoRow.Children.Add(_dojoThemeCombo);
             dojoRow.Children.Add(_dojoSpeedCombo);
             dojoRow.Children.Add(_dojoDirCombo);
+            if (singleColorOnly) dojoRow.Visibility = Visibility.Collapsed;
             kbCard.Children.Add(dojoRow);
             root.Children.Add(UiFactory.CreateCard(kbCard));
 

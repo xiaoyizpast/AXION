@@ -19,7 +19,7 @@ namespace AXIONSetup
     internal static class SetupProgram
     {
         public const string AppName = "AXION";
-        public const string AppVersion = "1.3.1";
+        public const string AppVersion = "1.4.0";
         public const string Publisher = "xiaoyizpast (Open Source)";
         public const string RepoUrl = "https://github.com/xiaoyizpast/AXION";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AXION";
@@ -339,7 +339,7 @@ namespace AXIONSetup
             titles.Children.Add(new TextBlock { Text = "AXION 安装向导", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
             titles.Children.Add(new TextBlock
             {
-                Text = "v" + SetupProgram.AppVersion + " · 支持 HP OMEN 16 (8F06 已验证 / 8D41 实验性) · 内置官方 PawnIO 模块",
+                Text = "v" + SetupProgram.AppVersion + " · 支持 HP OMEN 16 (8F06 已验证 / 8D41 / 8D3F 实验性) · 内置官方 PawnIO 模块",
                 FontSize = 11.5, Foreground = Freeze(0xA8, 0xA8, 0xA8), Margin = new Thickness(0, 2, 0, 0)
             });
             hdr.Children.Add(titles);
@@ -425,7 +425,7 @@ namespace AXIONSetup
 
             _acceptDisclaimer = new CheckBox
             {
-                Content = "我已阅读并理解风险，确认 AXION 为第三方软件，目前适配 8F06（已验证）与 8D41（实验性）主板。",
+                Content = "我已阅读并理解风险，确认 AXION 为第三方软件，目前适配 8F06（已验证）、8D41 与 8D3F（实验性）主板。",
                 Foreground = Freeze(0x60, 0xCD, 0xFF),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,

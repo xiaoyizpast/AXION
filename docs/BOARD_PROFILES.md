@@ -2,28 +2,28 @@
 
 本目录记录了通过 `scripts/AXION-Hardware-Probe.ps1` 与机主实测收集的各主板真实参数。**未完成实机写入验证的主板必须保持 `status: "experimental"`，禁止盲目套用 `8F06` 的风扇/功耗/除尘写入参数。**
 
-## `8F06` vs `8D41` 核心参数对照
+## `8F06` vs `8D41` vs `8D3F` 核心参数对照
 
-| 项目 | `8F06`（`verified`） | `8D41`（`experimental`） |
-| --- | --- | --- |
-| 营销机型 | HyperX OMEN 16 (`16-ap1xxx`) | OMEN MAX 16 2025 (`16-ah0xxx`) |
-| BIOS / EC | `F.04` / `19.21` | `F.24` / `38.46` |
-| CPU | AMD Ryzen 9 9955HX (`16C/32T`, 双 CCD) | Intel Core Ultra 9 275HX (`24C/24T`, `8P+16E`) |
-| 参考显卡 | RTX 5060 Laptop (`80–115W`) | RTX 5070 Ti Laptop (`80–140W`, 12 GB) |
-| MUX (`01/52`) | `0 / 1 / 3`（不支持 `2`） | `0 / 1 / 2 / 3`（**支持 Advanced Optimus `2`**） |
-| 官方档位 | 节能 / 平衡 / 狂暴 / 大师 | 节能 / 平衡 / 狂暴 / 大师（`Fn + P`） |
-| PL1 / PL2 | `15–105 W` | **`15–160 W`**（支持下放至 `15 W` 低功耗静音档，高负载达 `160 W`） |
-| 整机功耗预算 (TPP) | `60–102 W` | **`95–240 W`**（`GM28[0..1]=330W` 适配器、`GM28[8]=0x5F=95W` 最小 TPP、`SSDO NPCF OTPP=Arg0[3]*8` 对齐 OSH/OXH） |
-| PL4 | 固定 `110 W` | **`169–240 W`**（`GM28[4]=0x13` Bit4=1，双字节 `GM37` `0x20`） |
-| IccMax / 负载线 | — | **`200–300 A`** / **`GM28[9]=0x13` 3 档负载线**（`GM37` 子命令 15 / 13） |
-| 机架温度限制 (IR) | `42–54 °C` | **`45–60 °C`**（`GM28[10]=0x0F` 四路传感器全部支持） |
-| 电源模式联动 | 传统 Windows Power Plan | **Win11 Power Overlay**（仅自带「平衡」计划） |
-| 风扇数量 / 上限 | 双扇 / `5400 RPM` | **双扇 / `6000 RPM`**（`GM11` 读数正常，`GM2D` 不支持） |
-| 逆转除尘 (`GM2C`) | 支持 | 硬件掩码 `0x03`，OGH 有自清洁按钮（待实测转速字节） |
-| 键盘与机身灯效 | 四区 RGB（Dojo `LM0B data[0]=0x01`） | **双路独立控制**：单键 RGB 键盘走 Darfon USB HID (`0D62:54BF MI_03` 65 字节协议，支持静/动效与开关)；机身 D 面灯带走 BIOS WMI `0x20009` (`LM0B data[0]=0x00 LightBar`) |
-| CPU 传感与 PawnIO | `AMDFamily17.bin` + `RyzenSMU.bin` | 优先只读 `IntelMSR.bin`，缺失时自动回退 Windows 原生无驱 `Energy Meter` (RAPL W) + `% Processor Performance` (GHz) |
-| 写入验证 | ✅ 已实机验证 | ⏳ 待验证（只读已全部验证） |
+| 项目 | `8F06`（`verified`） | `8D41`（`experimental`） | `8D3F`（`experimental`） |
+| --- | --- | --- | --- |
+| 营销机型 | HyperX OMEN 16 (`16-ap1xxx`) | OMEN MAX 16 2025 (`16-ah0xxx`) | OMEN 16 2025 / 暗影精灵 11 Intel (`16-am0xxx`) |
+| BIOS / EC | `F.04` / `19.21` | `F.24` / `38.46` | `F.13` / `77.34` |
+| CPU | AMD Ryzen 9 9955HX (`16C/32T`, 双 CCD) | Intel Core Ultra 9 275HX (`24C/24T`, `8P+16E`) | Intel Core i7-14650HX (`16C/24T`, `8P+8E`) |
+| 参考显卡 | RTX 5060 Laptop (`80–115W`) | RTX 5070 Ti Laptop (`80–140W`, 12 GB) | RTX 5060 Laptop (`80–115W`, 230W 适配器) |
+| MUX (`01/52`) | `0 / 1 / 3`（不支持 `2`） | `0 / 1 / 2 / 3`（**支持 Advanced Optimus `2`**） | `1 / 2 / 3`（`GM28[7]=0x0D`，**支持 Advanced Optimus `2`**） |
+| 官方档位 | 节能 / 平衡 / 狂暴 / 大师 | 节能 / 平衡 / 狂暴 / 大师（`Fn + P`） | 节能 / 均衡 / 狂暴 / 大师（无 L8 解锁，走 2 字节 `GM1A 0x31`） |
+| PL1 / PL2 | `15–105 W` | **`15–160 W`** | **`15–150 W`**（`GM29` 写 `150/150W` 实测 `GM2A` 精确回读 `0x96/0x96`） |
+| 整机功耗预算 (TPP) | `60–102 W` | **`95–240 W`**（330W 适配器） | **`45–195 W`**（`GM28[8]=0x2D=45W`，230W 适配器，实测 `0xC3=195W` 回读） |
+| PL4 | 固定 `110 W` | **`169–240 W`**（双字节 `GM37` `0x20`） | 狂暴默认 `200 W`（`GM28[4]=0x03`, 单字节） |
+| 机架温度限制 (IR) | `42–54 °C` | **`45–60 °C`**（四路传感器） | 无独立 IR 传感器（`GM28[10]=0x00`, `GM39 RC=3`） |
+| 电源模式联动 | 传统 Windows Power Plan | **Win11 Power Overlay** | **Win11 Power Overlay**（S0 现代待机） |
+| 风扇数量 / 上限 | 双扇 / `5400 RPM` | **双扇 / `6000 / 5800 RPM`**（`GM27(1)` 强冷） | **双扇 / `5300 RPM`**（`GM28[2]=0x35`，`GM27(1)` 实测 `5208 RPM`，`GM2E` 精准定速） |
+| 逆转除尘 (`GM2C`) | 支持 | 硬件掩码 `0x03`（待实测转速字节） | **不支持**（`GM35/GM36 RC=5`，已锁定禁用） |
+| 键盘与机身灯效 | 四区 RGB（Dojo `LM0B data[0]=0x01`） | **双路独立控制**：Darfon HID 单键 RGB + WMI D 面灯带 | **全键盘单色白光背光**（`LM01=0x06`，`0x20009/0x05` 开关与亮度，无灯带） |
+| CPU 传感与 PawnIO | `AMDFamily17.bin` + `RyzenSMU.bin` | 只读 `IntelMSR.bin` + 原生无驱 RAPL 回退 | 只读 `IntelMSR.bin` + 原生无驱 RAPL 回退 |
+| 实机验证 | ✅ 已实机验证 | ✅ 远程 SSH 实机联调通过 | ✅ 远程 SSH 实机联调通过 |
 
 ## 档案文件
 - [`Profiles/HP-8F06.json`](../Profiles/HP-8F06.json)
 - [`Profiles/HP-8D41.json`](../Profiles/HP-8D41.json)
+- [`Profiles/HP-8D3F.json`](../Profiles/HP-8D3F.json)

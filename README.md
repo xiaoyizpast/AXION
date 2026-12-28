@@ -1,10 +1,10 @@
 # AXION · 轴子
 
-**Windows 笔记本性能控制台** · `1.3.1` 正式版 · Windows x64 · .NET Framework 4.8 · MIT
+**Windows 笔记本性能控制台** · `1.4.0` 正式版 · Windows x64 · .NET Framework 4.8 · MIT
 
 AXION 把 CPU 与 GPU 温度、双风扇转速、性能档位和键盘灯光放在一个窗口里。日常使用可以让 BIOS 自动控扇，需要快速散热时再开启强冷。手动调速、风扇曲线和功耗调节放在高级模式中。
 
-**当前支持多主板档案：HP OMEN 16 (`8F06`，已验证) 与 HP OMEN MAX 16 2025 (`8D41`，实验性)。** 详见 [多主板硬件档案对比](docs/BOARD_PROFILES.md)。同系列笔记本可能使用不同主板。首次使用请先阅读 [使用风险与免责条款](DISCLAIMER.md)，不确定机型时使用模拟模式。
+**当前支持多主板档案：HP OMEN 16 (`8F06`，已验证)、HP OMEN MAX 16 2025 (`8D41`，实验性) 与 HP OMEN 16 2025 / 暗影精灵 11 Intel (`8D3F`，实验性)。** 详见 [多主板硬件档案对比](docs/BOARD_PROFILES.md)。同系列笔记本可能使用不同主板。首次使用请先阅读 [使用风险与免责条款](DISCLAIMER.md)，不确定机型时使用模拟模式。
 
 [使用指南](docs/GUIDE.md) · [多主板档案](docs/BOARD_PROFILES.md) · [构建与验证](#构建与验证) · [贡献者](#贡献者) · [许可证](LICENSE)
 
@@ -21,12 +21,12 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 | 检查项 | 当前支持范围 |
 | --- | --- |
-| 主板与固件 | **`8F06`（已验证）**：HP OMEN 16 (`16-ap1xxx`，实测 BIOS `F.04`)；**`8D41`（实验性）**：HP OMEN MAX 16 2025 (`16-ah0xxx`，实测采集 BIOS `F.24`) |
-| 参考硬件 | `8F06`：AMD Ryzen 9 9955HX + NVIDIA GeForce RTX 5060/5070 Laptop（NVML 动态识别 TGP）；`8D41`：Intel Core Ultra 9 275HX + NVIDIA GeForce RTX 5070 Ti Laptop (80W/140W)，Intel MSR 严格只读，支持 Advanced Optimus (`2`) 与 6000 RPM 上限 |
+| 主板与固件 | **`8F06`（已验证）**：HP OMEN 16 (`16-ap1xxx`，实测 BIOS `F.04`)；**`8D41`（实验性）**：HP OMEN MAX 16 2025 (`16-ah0xxx`，BIOS `F.24`)；**`8D3F`（实验性）**：HP OMEN 16 2025 / 暗影精灵 11 Intel (`16-am0xxx`，实测 BIOS `F.13`) |
+| 参考硬件 | `8F06`：AMD Ryzen 9 9955HX + RTX 5060/5070 Laptop；`8D41`：Intel Core Ultra 9 275HX + RTX 5070 Ti Laptop (`80/140W`，6000 RPM)；`8D3F`：Intel Core i7-14650HX + RTX 5060 Laptop (`80/115W`，5300 RPM)，Intel MSR 严格只读，支持 Advanced Optimus (`2`) |
 | 机型适配采集 | 其他 OMEN 主板可运行 `scripts/Run-AXION-Hardware-Probe.bat` 进行 100% 只读硬件采集提交档案 |
 | 分机型更新 | 「设置 → 软件更新」按当前主板 ID 与通道（`verified` / `experimental`）自动筛选 Release，已验证机型默认不接收其他机型或实验性预发布 |
 | 系统 | Windows x64，需 .NET Framework 4.8。实机模式需要管理员权限；Modern Standby 机型自动兼容 Win11 Power Overlay 电源模式 |
-| 风扇和灯光 | 使用 HP BIOS WMI。`8F06` 支持四区 Dojo/Basic 灯效与逆转除尘；`8D41` 支持 Darfon USB HID (`0D62:54BF MI_03`) 单键 RGB 键盘与 BIOS WMI D 面灯带双路独立控制，逆转除尘写入已锁定待实机验证 |
+| 风扇和灯光 | 使用 HP BIOS WMI。`8F06` 支持四区 Dojo/Basic 灯效与逆转除尘；`8D41` 支持 Darfon USB HID (`0D62:54BF MI_03`) 单键 RGB 键盘与 BIOS WMI D 面灯带双路独立控制；`8D3F` 支持全键盘单色白光背光开关与亮度调节（无分区、无灯带、无逆转除尘） |
 | CPU 传感器 | 优先使用 [PawnIO](https://pawnio.eu/)（AMD 用 `AMDFamily17.bin` + `RyzenSMU.bin`；Intel 用只读 `IntelMSR.bin`），缺失时自动回退 Windows 原生无驱 `% Processor Performance` + `Energy Meter (RAPL)` 与 ACPI 温区 |
 | GPU 传感器 | 通过 NVIDIA 驱动提供的 NVML 读取。独显直连时要求有有效的 GPU 温度 |
 
@@ -58,7 +58,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 2. 备份 `%LOCALAPPDATA%\Omen8F06Hub`。AXION 在新配置缺失时会读取对应的旧版灯效和预设，原文件保留。新旧版本不能同时控扇。
 3. 首次迁移后，高级模式、启动负压、游戏自动锁键和本地 HTTP 接口均关闭。重新确认高级模式前，请先核对原有调校与自动化设置。
 
-实机配置、模拟配置和日志按主板独立保存在 `%LOCALAPPDATA%\AXION\Profiles\HP-<BoardId>`（如 `HP-8F06`、`HP-8D41`）下的 `config.json`、`simulation.json` 和 `logs\`，绝不跨机型混用。卸载会保留这些文件。
+实机配置、模拟配置和日志按主板独立保存在 `%LOCALAPPDATA%\AXION\Profiles\HP-<BoardId>`（如 `HP-8F06`、`HP-8D41`、`HP-8D3F`）下的 `config.json`、`simulation.json` 和 `logs\`，绝不跨机型混用。卸载会保留这些文件。
 
 ## 构建与验证
 
@@ -81,7 +81,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 ## 验证范围与问题反馈
 
-当前版本包含 28 组自动化自检（含多主板 `8F06`/`8D41` 护栏、Darfon `0D62:54BF` 单键键盘 HID 构帧、无驱 CPU 遥测、自定义预设增删与分机型更新路由）和 WPF 页面渲染检查。`1.3.1` 打包官方签名 PawnIO 模块（`AMDFamily17.bin` / `RyzenSMU.bin` / `IntelMSR.bin`）并支持热重连与 OGH/`HPOmenCap` 一键暂止，实机修复 `8D41`（HP OMEN MAX 16 2025）三字节 `GM1A` 锁扇、原生强冷 `GM27(1)` 调度及烤机异常降功耗至 38–45W 的问题，同时冷启动自动同步当前预设功耗。单轮实测无法排除偶发故障，手动曲线、过热保护和异常恢复仍需更多实机验证。
+当前版本包含 28 组自动化自检（含三主板 `8F06`/`8D41`/`8D3F` 护栏、Darfon `0D62:54BF` 单键键盘 HID 构帧、单色白光背光模式、无驱 CPU 遥测、自定义预设增删与分机型更新路由）和 WPF 页面渲染检查。`1.4.0` 新增 `8D3F`（HP OMEN 16 2025 / 暗影精灵 11 Intel，`i7-14650HX` + `RTX 5060`）完整实机联调支持（`15–150 W` PL1/PL2、`45–195 W` TPP、`5300 RPM` 强冷与手动定速、Advanced Optimus、单色白光键盘背光与独立配置隔离），并保留内置官方签名 PawnIO 模块与 `8D41` 控扇/功耗修复。单轮实测无法排除偶发故障，手动曲线、过热保护和异常恢复仍需更多实机验证。
 
 如需反馈，请附上版本号、主板型号、BIOS 版本、供电状态、当前档位、复现步骤以及目标和实测 RPM。日志请仅截取相关片段，并隐去用户名、路径、序列号及其他个人信息。若风扇持续无响应或温度异常，优先停止高负载，不要为复现问题反复施加负载。
 

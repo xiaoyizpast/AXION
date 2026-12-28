@@ -49,6 +49,7 @@ namespace AXION.Models
         public bool HasPerKeyRgb { get; set; }
         public bool HasChassisLightBar { get; set; }
         public bool WmiControlsChassisLightBarOnly { get; set; }
+        public bool IsSingleColorBacklightOnly { get; set; }
         public byte UnleashedModeByte { get; set; }
         public bool UseTwoByteThermalMode { get; set; }
         public bool UseNativeMaxFanForBoost { get; set; }
@@ -101,6 +102,7 @@ namespace AXION.Models
                 HasPerKeyRgb = false,
                 HasChassisLightBar = false,
                 WmiControlsChassisLightBarOnly = false,
+                IsSingleColorBacklightOnly = false,
                 UnleashedModeByte = (byte)ThermalMode.Unleashed_L8,
                 UseTwoByteThermalMode = false,
                 UseNativeMaxFanForBoost = false,
@@ -147,6 +149,7 @@ namespace AXION.Models
                 HasPerKeyRgb = true,
                 HasChassisLightBar = true,
                 WmiControlsChassisLightBarOnly = true,
+                IsSingleColorBacklightOnly = false,
                 // 8D41 远程 SSH 实机实锤 (BIOS F.24 / EC 38.46 + OmenSuperHub 对照)：
                 // 1. GM1A 必须仅发 2 字节 {0xFF, mode}（发第 3 字节 0x01 会将 EC 控扇状态机锁死 ~120s！）；
                 // 2. 强冷走原生 GM27(1)，手动/曲线走 GM27(0)+GM2E（CPU<=60, GPU<=58 对齐 ACPI CPUF/GPUF）；
@@ -156,6 +159,58 @@ namespace AXION.Models
                 UseNativeMaxFanForBoost = true,
                 RequiresUnleashedModeForManualFan = false,
                 PostModeSwitchDelayMs = 1000,
+                SplitPowerLimitAndTppWrites = true
+            };
+        }
+
+        public static BoardProfile CreateDefault8D3F()
+        {
+            return new BoardProfile
+            {
+                BoardId = "8D3F",
+                Status = "experimental",
+                DeviceLabel = "OMEN 16 (暗影精灵11)",
+                DisplayName = "HP OMEN 16 2025 (8D3F)",
+                PlatformCodename = "OMEN_16_am0xxx",
+                CpuVendor = "Intel",
+                CpuModelHint = "Intel Core i7-14650HX",
+                GpuModelHint = "NVIDIA GeForce RTX 5060 Laptop GPU",
+                GpuDefaultTgpW = 80,
+                GpuMaxTgpW = 115,
+                Pl1MinW = 15,
+                Pl1MaxW = 150,
+                Pl2MinW = 15,
+                Pl2MaxW = 150,
+                TppMinW = 45,
+                TppMaxW = 195,
+                FanMinNonZero100Rpm = 19,
+                FanMaxSafe100Rpm = 53,
+                FanMaxGpu100Rpm = 53,
+                FanBoostTarget100Rpm = 53,
+                FanEmergencyCpu100Rpm = 53,
+                FanEmergencyGpu100Rpm = 53,
+                IrThrottleMinC = 45,
+                IrThrottleMaxC = 58,
+                IrDefaultThresholdC = 52,
+                SupportsAdvancedOptimus = true,
+                CleanCreekWriteAllowed = false,
+                SupportsAmdCppc = false,
+                SupportsAmdCurveOptimizer = false,
+                UsePowerOverlay = true,
+                HasPerKeyRgb = false,
+                HasChassisLightBar = false,
+                WmiControlsChassisLightBarOnly = false,
+                IsSingleColorBacklightOnly = true,
+                // 8D3F 远程 SSH 实机实锤 (BIOS F.13 / EC 77.34 + GM28=E6 00 35 01 03 C8 01 0D 2D 13):
+                // 1. 230W 适配器，GM28[4]=0x03 (无 L8 解锁) -> 狂暴/大师使用纯 2 字节 GM1A(0xFF, 0x31)；
+                // 2. 强冷走原生 GM27(1) (~5208/5300 RPM，对齐 GM28[2]=0x35)，手动/曲线走 GM27(0)+GM2E；
+                // 3. 切档后 1200ms 再拆分写 GM29(PL1/PL2) 与 TPP(45..195W)，避免 EC 异步回写回 55W；
+                // 4. 全键盘单色白光不分区 (LM01=0x06)，走 0x20009/0x05 亮度开关，无灯带且不支持逆转除尘。
+                UnleashedModeByte = (byte)ThermalMode.Performance_L7,
+                UseTwoByteThermalMode = true,
+                UseNativeMaxFanForBoost = true,
+                RequiresUnleashedModeForManualFan = false,
+                PostModeSwitchDelayMs = 1200,
                 SplitPowerLimitAndTppWrites = true
             };
         }
@@ -172,10 +227,13 @@ namespace AXION.Models
         {
             BoardProfile p8f06 = BoardProfile.CreateDefault8F06();
             BoardProfile p8d41 = BoardProfile.CreateDefault8D41();
+            BoardProfile p8d3f = BoardProfile.CreateDefault8D3F();
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8F06.json", p8f06);
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8D41.json", p8d41);
+            ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8D3F.json", p8d3f);
             _profiles[p8f06.BoardId] = p8f06;
             _profiles[p8d41.BoardId] = p8d41;
+            _profiles[p8d3f.BoardId] = p8d3f;
             _active = p8f06;
         }
 
@@ -303,6 +361,13 @@ namespace AXION.Models
                             if (mTgp > 0) target.GpuMaxTgpW = mTgp;
                             bool advOpt;
                             if (TryGetBool(gpu, "supportsAdvancedOptimus", out advOpt)) target.SupportsAdvancedOptimus = advOpt;
+                        }
+
+                        Dictionary<string, object> light = GetDict(root, "lighting");
+                        if (light != null)
+                        {
+                            bool singleColor;
+                            if (TryGetBool(light, "isSingleColorBacklightOnly", out singleColor)) target.IsSingleColorBacklightOnly = singleColor;
                         }
                     }
                 }
