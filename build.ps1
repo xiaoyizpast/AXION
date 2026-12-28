@@ -120,4 +120,13 @@ Write-Host "正在编译 $($sources.Count) 个 C# 源文件 (嵌入多尺寸 ICO
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
+$pawnSrc = Join-Path $root 'Resources\PawnModules'
+if (Test-Path $pawnSrc) {
+    $modDst = Join-Path $root 'modules'
+    if (-not (Test-Path $modDst)) { New-Item -ItemType Directory -Path $modDst | Out-Null }
+    foreach ($mf in @('AMDFamily17.bin', 'RyzenSMU.bin', 'IntelMSR.bin', 'COPYING')) {
+        $sf = Join-Path $pawnSrc $mf
+        if (Test-Path $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $modDst $mf) -Force }
+    }
+}
 Write-Host "编译成功: $outExe" -ForegroundColor Green

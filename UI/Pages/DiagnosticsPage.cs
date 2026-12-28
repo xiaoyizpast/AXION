@@ -6,6 +6,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using AXION.Hardware;
 using AXION.Models;
 using AXION.Services;
 using AXION.Tests;
@@ -28,6 +29,7 @@ namespace AXION.UI.Pages
         private readonly WrapPanel _healthPanel;
         private readonly TextBox _logBox;
         private readonly TextBlock _guardState;
+        private readonly TextBlock _pawnIoState;
         private readonly TextBlock _updateState;
         private readonly Button _checkUpdateBtn;
         private readonly Button _installUpdateBtn;
@@ -182,6 +184,47 @@ namespace AXION.UI.Pages
             root.Children.Add(UiFactory.CreateSettingRowCard("\uEBE8", "接收本机型实验性更新",
                 "已验证机型默认关闭以防跨机型误推测试版；实验性机型 (" + activeBp.BoardId + ") 建议保持开启以获取适配修复", expUpdateToggle));
 
+            // ─── PawnIO 签名内核驱动与内置模块状态（普通/高级模式均可见） ─────────
+            StackPanel pawnBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Button pawnDlBtn = UiFactory.CreateSecondaryButton("下载 PawnIO", delegate
+            {
+                try { Process.Start(new ProcessStartInfo("https://pawnio.eu/") { UseShellExecute = true }); }
+                catch { }
+            });
+            pawnDlBtn.Margin = new Thickness(0, 0, 8, 0);
+            Button pawnReconnBtn = UiFactory.CreateSecondaryButton("重新连接", delegate
+            {
+                HardwareOpResult r = _coord.ReconnectPawnIo();
+                RefreshPawnIoState();
+                if (_toast != null) _toast(r.UserMessage, r.Success ? AlertSeverity.Success : AlertSeverity.Warning);
+            });
+            pawnReconnBtn.IsEnabled = !_coord.IsSimulationMode;
+            pawnBtns.Children.Add(pawnDlBtn);
+            pawnBtns.Children.Add(pawnReconnBtn);
+            _pawnIoState = new TextBlock
+            {
+                FontSize = 12,
+                Foreground = UiFactory.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            StackPanel pawnCardBody = new StackPanel();
+            DockPanel pawnTop = new DockPanel();
+            DockPanel.SetDock(pawnBtns, Dock.Right);
+            pawnTop.Children.Add(pawnBtns);
+            pawnTop.Children.Add(new TextBlock
+            {
+                Text = "PawnIO 内核驱动与内置模块（RyzenSMU / MSR / SMN 测温）",
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiFactory.TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            pawnCardBody.Children.Add(pawnTop);
+            pawnCardBody.Children.Add(_pawnIoState);
+            root.Children.Add(UiFactory.CreateCard(pawnCardBody, new Thickness(0, 0, 0, 10), new Thickness(16, 12, 16, 12)));
+            RefreshPawnIoState();
+
             if (!coord.Advanced) { Content=root; return; }
             StackPanel toolBtns = new StackPanel { Orientation = Orientation.Horizontal };
             Button bTask = UiFactory.CreateSecondaryButton("开机免 UAC 计划任务", OnToggleAutoStart);
@@ -257,6 +300,15 @@ namespace AXION.UI.Pages
             _guardState.Text = _coord.GuardStatus;
             _guardState.Foreground = _coord.IsSimulationMode ? UiFactory.TextMuted :
                 (_coord.GuardHealthy ? UiFactory.AccentEmerald : UiFactory.AccentAmber);
+        }
+
+        private void RefreshPawnIoState()
+        {
+            if (_pawnIoState == null) return;
+            _pawnIoState.Text = _coord.PawnIoDiagnosticSummary;
+            bool ok = BoardProfileRegistry.Active.IsIntel ? _coord.PawnIoMsrReady : (_coord.PawnIoMsrReady && _coord.PawnIoSmuReady);
+            _pawnIoState.Foreground = _coord.IsSimulationMode ? UiFactory.TextMuted :
+                (ok ? UiFactory.AccentEmerald : UiFactory.AccentAmber);
         }
 
         private void OnCheckUpdate(object sender, RoutedEventArgs e)
@@ -447,12 +499,21 @@ namespace AXION.UI.Pages
                 _simToggle.IsChecked = _coord.IsSimulationMode;
 
             RefreshGuard();
+            RefreshPawnIoState();
             if (!_coord.Advanced) return;
             _healthPanel.Children.Clear();
             AddHealth("HP WMI", s.WmiHealth);
-            AddHealth("AMD SMN 温控", s.EcHealth);
-            AddHealth("PawnIO MSR", s.MsrHealth);
-            AddHealth("RyzenSMU", s.SmuHealth);
+            if (BoardProfileRegistry.Active.IsIntel)
+            {
+                AddHealth("Intel MSR 温控", s.EcHealth);
+                AddHealth("PawnIO IntelMSR", s.MsrHealth);
+            }
+            else
+            {
+                AddHealth("AMD SMN 温控", s.EcHealth);
+                AddHealth("PawnIO MSR", s.MsrHealth);
+                AddHealth("RyzenSMU", s.SmuHealth);
+            }
             AddHealth("NVIDIA NVML", s.NvmlHealth);
             AddHealth("BIOS 设置", s.BiosSettingsHealth);
             RefreshLogs();

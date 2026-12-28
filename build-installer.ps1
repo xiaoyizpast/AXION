@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('1.3.0')][string]$Version = '1.3.0'
+    [ValidateSet('1.3.1')][string]$Version = '1.3.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +38,10 @@ $argsList = @(
     "/resource:$(Join-Path $root 'LICENSE'),AXION.Payload.LICENSE",
     "/resource:$(Join-Path $root 'docs\GUIDE.md'),AXION.Payload.GUIDE.md",
     "/resource:$(Join-Path $root 'docs\overview.png'),AXION.Payload.overview.png",
+    "/resource:$(Join-Path $root 'Resources\PawnModules\AMDFamily17.bin'),AXION.Payload.AMDFamily17.bin",
+    "/resource:$(Join-Path $root 'Resources\PawnModules\RyzenSMU.bin'),AXION.Payload.RyzenSMU.bin",
+    "/resource:$(Join-Path $root 'Resources\PawnModules\IntelMSR.bin'),AXION.Payload.IntelMSR.bin",
+    "/resource:$(Join-Path $root 'Resources\PawnModules\COPYING'),AXION.Payload.COPYING",
     "/reference:$wpfDir\PresentationCore.dll",
     "/reference:$wpfDir\PresentationFramework.dll",
     "/reference:$wpfDir\WindowsBase.dll",
@@ -58,6 +62,7 @@ if ($LASTEXITCODE -ne 0) {
 $portableZip = Join-Path $distDir "AXION-v$Version-Portable-x64.zip"
 $stageDir = Join-Path $distDir ('_portable_stage_' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $stageDir 'docs') | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stageDir 'modules') | Out-Null
 
 Copy-Item $mainExe $stageDir
 Copy-Item (Join-Path $root 'Run-AXION-Admin.bat') $stageDir
@@ -67,6 +72,9 @@ Copy-Item (Join-Path $root 'DISCLAIMER.md') $stageDir
 Copy-Item (Join-Path $root 'LICENSE') $stageDir
 Copy-Item (Join-Path $root 'docs\GUIDE.md') (Join-Path $stageDir 'docs')
 Copy-Item (Join-Path $root 'docs\overview.png') (Join-Path $stageDir 'docs')
+foreach ($mf in @('AMDFamily17.bin', 'RyzenSMU.bin', 'IntelMSR.bin', 'COPYING')) {
+    Copy-Item (Join-Path $root "Resources\PawnModules\$mf") (Join-Path $stageDir 'modules')
+}
 
 if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
 Compress-Archive -Path "$stageDir\*" -DestinationPath $portableZip -CompressionLevel Optimal

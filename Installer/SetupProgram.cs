@@ -19,7 +19,7 @@ namespace AXIONSetup
     internal static class SetupProgram
     {
         public const string AppName = "AXION";
-        public const string AppVersion = "1.3.0";
+        public const string AppVersion = "1.3.1";
         public const string Publisher = "xiaoyizpast (Open Source)";
         public const string RepoUrl = "https://github.com/xiaoyizpast/AXION";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AXION";
@@ -33,7 +33,11 @@ namespace AXIONSetup
             new string[] { "AXION.Payload.DISCLAIMER.md", "DISCLAIMER.md" },
             new string[] { "AXION.Payload.LICENSE", "LICENSE" },
             new string[] { "AXION.Payload.GUIDE.md", @"docs\GUIDE.md" },
-            new string[] { "AXION.Payload.overview.png", @"docs\overview.png" }
+            new string[] { "AXION.Payload.overview.png", @"docs\overview.png" },
+            new string[] { "AXION.Payload.AMDFamily17.bin", @"modules\AMDFamily17.bin" },
+            new string[] { "AXION.Payload.RyzenSMU.bin", @"modules\RyzenSMU.bin" },
+            new string[] { "AXION.Payload.IntelMSR.bin", @"modules\IntelMSR.bin" },
+            new string[] { "AXION.Payload.COPYING", @"modules\COPYING" }
         };
 
         [STAThread]
@@ -125,6 +129,35 @@ namespace AXIONSetup
                     s.CopyTo(fs);
                 }
             }
+        }
+
+        public static bool DetectPawnIoInstalled()
+        {
+            try
+            {
+                if (File.Exists(@"C:\Program Files\PawnIO\PawnIOLib.dll")) return true;
+            }
+            catch { }
+            string[] regPaths = new string[]
+            {
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO",
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO"
+            };
+            for (int i = 0; i < regPaths.Length; i++)
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(regPaths[i]))
+                    {
+                        if (k == null) continue;
+                        string loc = k.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrEmpty(loc) && File.Exists(System.IO.Path.Combine(loc.Trim().Trim('"'), "PawnIOLib.dll")))
+                            return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
         }
 
         public static bool DetectOghPresent(out string detail)
@@ -272,7 +305,7 @@ namespace AXIONSetup
             _isUninstall = isUninstall;
             Title = isUninstall ? "卸载 AXION" : ("AXION 安装向导 v" + SetupProgram.AppVersion);
             Width = 680;
-            Height = isUninstall ? 400 : 680;
+            Height = isUninstall ? 400 : 730;
             ResizeMode = ResizeMode.NoResize;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Freeze(0x1C, 0x1C, 0x1C);
@@ -306,7 +339,7 @@ namespace AXIONSetup
             titles.Children.Add(new TextBlock { Text = "AXION 安装向导", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
             titles.Children.Add(new TextBlock
             {
-                Text = "v" + SetupProgram.AppVersion + " · 适配 HP OMEN 16 (8F06) · RTX 50 系列独显",
+                Text = "v" + SetupProgram.AppVersion + " · 支持 HP OMEN 16 (8F06 已验证 / 8D41 实验性) · 内置官方 PawnIO 模块",
                 FontSize = 11.5, Foreground = Freeze(0xA8, 0xA8, 0xA8), Margin = new Thickness(0, 2, 0, 0)
             });
             hdr.Children.Add(titles);
@@ -324,14 +357,47 @@ namespace AXIONSetup
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(6),
                     Padding = new Thickness(12, 8, 12, 8),
-                    Margin = new Thickness(0, 0, 0, 12)
+                    Margin = new Thickness(0, 0, 0, 10)
                 };
                 oghCard.Child = new TextBlock
                 {
-                    Text = oghMsg + " 安装不会更改其他程序。",
+                    Text = oghMsg + " 安装后可在 AXION 首页一键「暂时停用 OGH 冲突」消除抢写。",
                     FontSize = 11.5, Foreground = Freeze(0xFB, 0xBF, 0x24), TextWrapping = TextWrapping.Wrap
                 };
                 root.Children.Add(oghCard);
+            }
+
+            // PawnIO 驱动实时检测卡
+            if (!SetupProgram.DetectPawnIoInstalled())
+            {
+                Border pawnCard = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(26, 96, 205, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(80, 96, 205, 255)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, 0, 0, 10)
+                };
+                DockPanel pawnDock = new DockPanel();
+                Button openPawnBtn = MakeBtn("下载 PawnIO", false, delegate
+                {
+                    try { Process.Start(new ProcessStartInfo("https://pawnio.eu/") { UseShellExecute = true }); }
+                    catch { }
+                });
+                openPawnBtn.Padding = new Thickness(10, 4, 10, 4);
+                openPawnBtn.FontSize = 11.5;
+                openPawnBtn.Margin = new Thickness(10, 0, 0, 0);
+                openPawnBtn.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(openPawnBtn, Dock.Right);
+                pawnDock.Children.Add(openPawnBtn);
+                pawnDock.Children.Add(new TextBlock
+                {
+                    Text = "未检测到 PawnIO 签名驱动：风扇与功耗控制可正常运行，但 AMD RyzenSMU、SMN 温度、CPPC 限频与降压需额外安装 PawnIO（本安装包已自带全部官方模块，装完驱动后在设置页点「重新连接」即可）。",
+                    FontSize = 11.2, Foreground = Freeze(0x93, 0xDF, 0xFF), TextWrapping = TextWrapping.Wrap
+                });
+                pawnCard.Child = pawnDock;
+                root.Children.Add(pawnCard);
             }
 
             // 醒目免责声明框
@@ -346,7 +412,7 @@ namespace AXIONSetup
                 IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Height = 165,
+                Height = 145,
                 Background = Freeze(0x28, 0x28, 0x28),
                 Foreground = Freeze(0xD8, 0xD8, 0xD8),
                 BorderBrush = Freeze(0x40, 0x40, 0x40),
@@ -359,11 +425,11 @@ namespace AXIONSetup
 
             _acceptDisclaimer = new CheckBox
             {
-                Content = "我已阅读并理解风险，确认 AXION 为第三方软件，目前仅适配 8F06 主板。",
+                Content = "我已阅读并理解风险，确认 AXION 为第三方软件，目前适配 8F06（已验证）与 8D41（实验性）主板。",
                 Foreground = Freeze(0x60, 0xCD, 0xFF),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 14)
+                Margin = new Thickness(0, 0, 0, 12)
             };
             _acceptDisclaimer.Checked += delegate { _primaryBtn.IsEnabled = true; };
             _acceptDisclaimer.Unchecked += delegate { _primaryBtn.IsEnabled = false; };

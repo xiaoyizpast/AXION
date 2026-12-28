@@ -3,6 +3,7 @@ using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Microsoft.Win32;
 using AXION.Models;
 using AXION.Services;
 
@@ -64,12 +65,56 @@ namespace AXION.Hardware
         [DllImport("PawnIOLib.dll", CallingConvention = CallingConvention.StdCall)]
         public static extern int pawnio_close(IntPtr handle);
 
+        public static string ResolveDllPath()
+        {
+            try
+            {
+                if (File.Exists(HardwareConstants.PawnDllPath)) return HardwareConstants.PawnDllPath;
+            }
+            catch { }
+            string[] regPaths = new string[]
+            {
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO",
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO"
+            };
+            for (int i = 0; i < regPaths.Length; i++)
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(regPaths[i]))
+                    {
+                        if (k == null) continue;
+                        string loc = k.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrEmpty(loc))
+                        {
+                            string cand = Path.Combine(loc.Trim().Trim('"'), "PawnIOLib.dll");
+                            if (File.Exists(cand)) return cand;
+                        }
+                    }
+                }
+                catch { }
+            }
+            try
+            {
+                string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PawnIOLib.dll");
+                if (File.Exists(local)) return local;
+            }
+            catch { }
+            return null;
+        }
+
+        public static bool IsDriverInstalled()
+        {
+            return !string.IsNullOrEmpty(ResolveDllPath());
+        }
+
         public static void EnsureLoaded()
         {
             if (_loaded) return;
-            if (!File.Exists(HardwareConstants.PawnDllPath))
-                throw new FileNotFoundException("未找到 PawnIOLib.dll: " + HardwareConstants.PawnDllPath);
-            IntPtr h = LoadLibrary(HardwareConstants.PawnDllPath);
+            string dllPath = ResolveDllPath();
+            if (string.IsNullOrEmpty(dllPath) || !File.Exists(dllPath))
+                throw new FileNotFoundException("未安装 PawnIO 驱动（未找到 PawnIOLib.dll，请先安装 https://pawnio.eu/）");
+            IntPtr h = LoadLibrary(dllPath);
             if (h == IntPtr.Zero)
                 throw new InvalidOperationException("LoadLibrary(PawnIOLib.dll) 失败，Win32=" + Marshal.GetLastWin32Error());
             _loaded = true;
@@ -123,16 +168,21 @@ namespace AXION.Hardware
             }
         }
 
-        private static string ResolveModulePath(string moduleFileName)
+        internal static string ResolveModulePath(string moduleFileName)
         {
+            string dllPath = PawnIoDll.ResolveDllPath();
+            string dllDirMod = !string.IsNullOrEmpty(dllPath) ? Path.Combine(Path.GetDirectoryName(dllPath), "modules") : null;
             string[] dirs = new string[]
             {
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "modules"),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "PawnModules"),
+                dllDirMod,
                 @"C:\Program Files\PawnIO\modules",
                 HardwareConstants.PawnModulesDir
             };
             for (int i = 0; i < dirs.Length; i++)
             {
+                if (string.IsNullOrEmpty(dirs[i])) continue;
                 try
                 {
                     string candidate = Path.Combine(dirs[i], moduleFileName);
@@ -188,6 +238,7 @@ namespace AXION.Hardware
         private PawnModuleHandle _smuMod;
         private bool _isIntelPlatform;
         private ulong _intelTempTargetRaw;
+        private string _lastInitError = "";
 
         private readonly ChannelCircuitBreaker _ecBreaker = new ChannelCircuitBreaker("CPU_TEMP", 3);
         private readonly ChannelCircuitBreaker _msrBreaker = new ChannelCircuitBreaker("PawnIO_MSR", 3);
@@ -211,19 +262,64 @@ namespace AXION.Hardware
         public bool MsrReady { get { return _isIntelPlatform ? (_intelMod != null) : (_amdMod != null); } }
         public bool SmuReady { get { return !_isIntelPlatform && _smuMod != null; } }
         public bool IsIntelPlatform { get { return _isIntelPlatform; } }
+        public bool IsDriverInstalled { get { return PawnIoDll.IsDriverInstalled(); } }
+        public string LastInitError { get { return _lastInitError; } }
         public string SmuVersionStr { get; private set; }
         public int SmuCodeNameId { get; private set; }
         public int BaseClockMhz { get { return (int)Math.Round(_baseClockMhz); } }
+
+        public string DiagnosticSummary
+        {
+            get
+            {
+                if (_isIntelPlatform)
+                {
+                    if (MsrReady) return "已连接 · IntelMSR 只读封装温度/功耗遥测正常";
+                    if (!IsDriverInstalled) return "未安装 PawnIO 驱动（已自动启用 Windows 原生无驱频率/功耗遥测；可选安装 pawnio.eu 提升测温响应）";
+                    return "PawnIO 已安装但 IntelMSR.bin 未就绪：" + (string.IsNullOrEmpty(_lastInitError) ? "请确认管理员权限与 modules 目录完整" : _lastInitError);
+                }
+                if (MsrReady && SmuReady)
+                    return string.Format("已连接 · AMDFamily17 + RyzenSMU ({0}) 正常", SmuVersionStr);
+                if (!IsDriverInstalled)
+                    return "未安装 PawnIO 内核驱动 — 风扇/功耗控制不依赖此驱动，但 AMD RyzenSMU、SMN 温度、CPPC 限频与降压需先安装 pawnio.eu（AXION 已自带全部官方模块）";
+                return "PawnIO 驱动已安装但模块未完全连接：" + (string.IsNullOrEmpty(_lastInitError) ? "请检查管理员权限或模块目录" : _lastInitError);
+            }
+        }
+
+        public static bool HasBundledModule(string moduleFileName)
+        {
+            return !string.IsNullOrEmpty(PawnModuleHandle.ResolveModulePath(moduleFileName));
+        }
 
         public PawnIoHal()
         {
             SmuVersionStr = "--";
         }
 
+        public void Reinitialize()
+        {
+            Dispose();
+            _hasPrevEnergy = false;
+            _ecBreaker.Reset();
+            _msrBreaker.Reset();
+            _smuBreaker.Reset();
+            SmuVersionStr = "--";
+            SmuCodeNameId = 0;
+            InitializeAll();
+        }
+
         public void InitializeAll()
         {
             _isIntelPlatform = BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.IsIntel;
             _baseClockMhz = QueryCpuBaseClockMhz();
+            _lastInitError = "";
+
+            if (!PawnIoDll.IsDriverInstalled())
+            {
+                _lastInitError = "未安装 PawnIO 驱动 (C:\\Program Files\\PawnIO\\PawnIOLib.dll)";
+                AppLogger.Warn("PAWNIO", _lastInitError + "；将使用 HP WMI + Windows 原生无驱回退遥测。如需 RyzenSMU/CPPC/精准 SMN 温度请安装 https://pawnio.eu/");
+                return;
+            }
 
             if (_isIntelPlatform)
             {
@@ -248,6 +344,7 @@ namespace AXION.Hardware
                 }
                 catch (Exception ex)
                 {
+                    _lastInitError = ex.Message;
                     AppLogger.Warn("PAWNIO", "IntelMSR.bin 未就绪，将使用 ACPI RTMP 只读遥测", ex.Message);
                 }
                 return;
@@ -269,6 +366,7 @@ namespace AXION.Hardware
             }
             catch (Exception ex)
             {
+                _lastInitError = ex.Message;
                 AppLogger.Warn("PAWNIO", "AMDFamily17.bin 加载失败", ex.Message);
             }
 
@@ -290,6 +388,8 @@ namespace AXION.Hardware
             }
             catch (Exception ex)
             {
+                if (string.IsNullOrEmpty(_lastInitError)) _lastInitError = ex.Message;
+                else _lastInitError = _lastInitError + "；" + ex.Message;
                 AppLogger.Warn("PAWNIO", "RyzenSMU.bin 加载失败", ex.Message);
             }
         }

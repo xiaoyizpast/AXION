@@ -182,6 +182,21 @@ namespace AXION.Hardware
         }
 
         // ─── 只读遥测 ─────────────────────────────────────────────────
+        public bool TryGetFanCountAndProtection(out int fanCount, out bool ocp, out bool otp)
+        {
+            fanCount = 2; ocp = false; otp = false;
+            byte[] data; uint rc; string err;
+            if (InvokeRaw(HardwareConstants.WmiCmdGaming, 0x10, new byte[4], 4, out data, out rc, out err)
+                && data != null && data.Length >= 2)
+            {
+                fanCount = data[0];
+                ocp = (data[1] & 0x01) != 0;
+                otp = (data[1] & 0x02) != 0;
+                return true;
+            }
+            return false;
+        }
+
         public bool TryGetFanRpm(int fanIndex, out int rpm)
         {
             rpm = 0;
@@ -287,15 +302,46 @@ namespace AXION.Hardware
         }
 
         // ─── 写入控制（全经 SafetyGuard 强校验） ─────────────────────
+        public static byte ResolveWireThermalModeByte(ThermalMode mode)
+        {
+            if (mode == ThermalMode.Unleashed_L8 && BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UnleashedModeByte != 0)
+                return BoardProfileRegistry.Active.UnleashedModeByte;
+            return (byte)mode;
+        }
+
         public HardwareOpResult SetThermalMode(ThermalMode mode, bool famcAuto)
         {
-            byte modeByte = (byte)mode;
+            byte modeByte = ResolveWireThermalModeByte(mode);
             if (!SafetyGuard.ValidateThermalMode(modeByte))
                 return HardwareOpResult.Fail("非法热策略模式字节", string.Format("0x{0:X2}", modeByte));
 
             byte famcByte = (byte)(famcAuto ? 0x01 : 0x00);
+            bool twoByteOnly = BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UseTwoByteThermalMode;
             byte[] outB; uint rc; string err;
-            bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, modeByte, famcByte }, 0, out outB, out rc, out err);
+            bool ok;
+            if (twoByteOnly)
+            {
+                // 8D41 等新代 EC 严禁向 GM1A 发送第 3 字节 (FAMC)，否则会将 EC 控扇状态机锁死约 120s！
+                ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, modeByte }, 0, out outB, out rc, out err);
+                if (!ok && famcAuto && modeByte != (byte)ThermalMode.Balanced_L2)
+                {
+                    string errFb;
+                    if (InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, (byte)ThermalMode.Balanced_L2 }, 0, out outB, out rc, out errFb))
+                    {
+                        AppLogger.Audit("WMI", "GM1A 2字节原档位被固件拒绝，已自动回退 L2 平衡 (0x30)");
+                        return HardwareOpResult.Ok("已回退 L2 平衡模式并恢复 BIOS 自动控扇");
+                    }
+                }
+                if (!ok)
+                {
+                    string detail2 = string.IsNullOrEmpty(err) ? "" : ("（" + err + "）");
+                    return HardwareOpResult.Fail("切换性能模式 (GM1A) 失败" + detail2, err);
+                }
+                AppLogger.Audit("WMI", string.Format("GM1A 2字节已设置模式 {0} (wire=0x{1:X2})", HardwareConstants.GetThermalModeDisplayName(mode), modeByte));
+                return HardwareOpResult.Ok(string.Format("已切换模式 {0}", HardwareConstants.GetThermalModeDisplayName(mode)));
+            }
+
+            ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, modeByte, famcByte }, 0, out outB, out rc, out err);
             if (!ok)
             {
                 // 兼容回退 1：部分机型/纯核显模式仅接受 OSH/OXH 标准 2 字节载荷 { 0xFF, modeByte }
@@ -303,7 +349,7 @@ namespace AXION.Hardware
                 if (InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, modeByte }, 0, out outB, out rc, out err2))
                 {
                     ok = true;
-                    AppLogger.Audit("WMI", string.Format("GM1A 2字节兼容路径已设置模式 {0} (FAMC={1})", HardwareConstants.GetThermalModeDisplayName(mode), famcByte));
+                    AppLogger.Audit("WMI", string.Format("GM1A 2字节兼容路径已设置模式 {0} (wire=0x{1:X2}, FAMC={2})", HardwareConstants.GetThermalModeDisplayName(mode), modeByte, famcByte));
                 }
                 else if (famcAuto && modeByte != (byte)ThermalMode.Balanced_L2)
                 {
@@ -323,17 +369,19 @@ namespace AXION.Hardware
                 string detail = string.IsNullOrEmpty(err) ? "" : ("（" + err + "）");
                 return HardwareOpResult.Fail("切换性能模式 (GM1A) 失败" + detail, err);
             }
-            AppLogger.Audit("WMI", string.Format("GM1A 已设置模式 {0}, FAMC={1}", HardwareConstants.GetThermalModeDisplayName(mode), famcByte));
+            AppLogger.Audit("WMI", string.Format("GM1A 已设置模式 {0} (wire=0x{1:X2}), FAMC={2}", HardwareConstants.GetThermalModeDisplayName(mode), modeByte, famcByte));
             return HardwareOpResult.Ok(string.Format("已切换模式 {0}", HardwareConstants.GetThermalModeDisplayName(mode)));
         }
 
         public HardwareOpResult SetGpuPowerPolicy(bool ctgp, bool ppab, byte dState, byte gpst)
         {
-            byte[] payload = new byte[] { (byte)(ctgp ? 1 : 0), (byte)(ppab ? 1 : 0), (byte)(dState & 0x0F), gpst };
+            BoardProfile bp = BoardProfileRegistry.Active;
+            byte safeDState = (dState == 0 && bp != null && bp.IsIntel) ? (byte)1 : (byte)(dState & 0x0F);
+            byte[] payload = new byte[] { (byte)(ctgp ? 1 : 0), (byte)(ppab ? 1 : 0), safeDState, gpst };
             byte[] outB; uint rc; string err;
             bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x22, payload, 0, out outB, out rc, out err);
             if (!ok) return HardwareOpResult.Fail("设置 GPU 功耗策略 (GM22) 失败", err);
-            AppLogger.Audit("WMI", string.Format("GM22 已应用 CTGP={0}, PPAB={1}, dState={2}, GPST={3}", ctgp, ppab, dState, gpst));
+            AppLogger.Audit("WMI", string.Format("GM22 已应用 CTGP={0}, PPAB={1}, dState={2}, GPST={3}", ctgp, ppab, safeDState, gpst));
             return HardwareOpResult.Ok("GPU 功耗策略已更新");
         }
 
@@ -345,9 +393,24 @@ namespace AXION.Hardware
                 return HardwareOpResult.Fail("功耗参数校验未通过", warn);
             if (!string.IsNullOrEmpty(warn)) AppLogger.Warn("SAFETY", warn);
 
+            if (sTpp >= 255) sTpp = 254;
+            BoardProfile bp = BoardProfileRegistry.Active;
+            bool splitWrites = bp != null && bp.SplitPowerLimitAndTppWrites && applyTpp;
+            byte[] outB; uint rc; string err;
+            if (splitWrites)
+            {
+                // 对齐 OSH/OXH：先单独写入 [PL2, PL1, 0xFF, 0xFF]，短等后再单独写入 [0xFF, 0xFF, 0xFF, TPP] 触发 NPCF.OTPP
+                bool okPl = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x29, new byte[] { (byte)sPl2, (byte)sPl1, 0xFF, 0xFF }, 0, out outB, out rc, out err);
+                if (!okPl) return HardwareOpResult.Fail("下发 CPU PL1/PL2 功耗墙 (GM29) 失败", err);
+                Thread.Sleep(150);
+                bool okTpp = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x29, new byte[] { 0xFF, 0xFF, 0xFF, (byte)sTpp }, 0, out outB, out rc, out err);
+                if (!okTpp) return HardwareOpResult.Fail("下发整机并发功耗 TPP (GM29) 失败", err);
+                AppLogger.Audit("WMI", string.Format("GM29 分步已应用 PL1={0}W, PL2={1}W, TPP={2}W", sPl1, sPl2, sTpp));
+                return HardwareOpResult.Ok(string.Format("功耗墙已应用: PL1={0}W / PL2={1}W / TPP={2}W", sPl1, sPl2, sTpp));
+            }
+
             byte tppByte = applyTpp ? (byte)sTpp : (byte)0xFF;
             byte[] payload = new byte[] { (byte)sPl2, (byte)sPl1, 0xFF, tppByte };
-            byte[] outB; uint rc; string err;
             bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x29, payload, 0, out outB, out rc, out err);
             if (!ok) return HardwareOpResult.Fail("下发 CPU/TPP 功耗墙 (GM29) 失败", err);
             AppLogger.Audit("WMI", string.Format("GM29 已应用 PL1={0}W, PL2={1}W, TPP={2}",
@@ -361,6 +424,9 @@ namespace AXION.Hardware
             string warn;
             SafetyGuard.ValidateFanTarget(cpu100, gpu100, out safeCpu, out safeGpu, out warn);
             if (!string.IsNullOrEmpty(warn)) AppLogger.Warn("SAFETY", warn);
+            BoardProfile bp = BoardProfileRegistry.Active;
+            if (bp != null && bp.FanMaxGpu100Rpm > 0 && safeGpu > bp.FanMaxGpu100Rpm)
+                safeGpu = (byte)bp.FanMaxGpu100Rpm;
 
             byte[] outB; uint rc; string err;
             bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x2E, new byte[] { safeCpu, safeGpu }, 0, out outB, out rc, out err);

@@ -604,6 +604,15 @@ namespace AXION.Tests
                 && HardwareCoordinator.ShouldWriteModeForFan(true, false, 0)
                 && HardwareCoordinator.ShouldWriteModeForFan(false, false, 0, true),
                 "风扇回读重试应仅在末次重试、主动续期、强冷或退出自动模式时发送 GM1A");
+            Assert(HardwareCoordinator.ShouldRestorePowerAfterModeWrite(true, true, "office")
+                && HardwareCoordinator.ShouldRestorePowerAfterModeWrite(true, false, "unleashed")
+                && !HardwareCoordinator.ShouldRestorePowerAfterModeWrite(false, true, "unleashed")
+                && !HardwareCoordinator.ShouldRestorePowerAfterModeWrite(true, false, "office"),
+                "GM1A 写入后必须在高级模式及基础大师模式下补写功耗墙以防回落 55W");
+            Assert(PawnIoHal.HasBundledModule("AMDFamily17.bin")
+                && PawnIoHal.HasBundledModule("RyzenSMU.bin")
+                && PawnIoHal.HasBundledModule("IntelMSR.bin"),
+                "必须随包附带 AMDFamily17.bin / RyzenSMU.bin / IntelMSR.bin 官方签名模块");
             DateTime leaseNow = DateTime.UtcNow;
             Assert(!HardwareCoordinator.ShouldRefreshModeLease(true, false, leaseNow.AddSeconds(-200), leaseNow)
                 && !HardwareCoordinator.ShouldRefreshModeLease(false, true, leaseNow.AddSeconds(-200), leaseNow)
@@ -811,14 +820,19 @@ namespace AXION.Tests
                 Assert(ConfigStore.DataDir.EndsWith("HP-8D41", StringComparison.OrdinalIgnoreCase), "8D41 配置目录未与 8F06 隔离");
                 Assert(!ConfigStore.MayReadLegacy("8D41", false), "8D41 不得继承旧版 8F06 配置");
 
-                // 2. 8D41 功耗墙 (15..160W, TPP 95..240W 对齐 GM28[8]=0x5F 与 OSH/OXH)、双扇 6000 RPM、Advanced Optimus (2) 放行、Dojo LightBar=0 与 CleanCreek 写入锁定
+                // 2. 8D41 功耗墙 (15..160W, TPP 95..240W 对齐 GM28[8]=0x5F 与 OSH/OXH)、纯 2 字节 GM1A(0x31) + 原生 GM27(1) 强冷 + 1000ms 延迟、双扇 6000/5800 RPM、Advanced Optimus (2) 放行、Dojo LightBar=0 与 CleanCreek 写入锁定
                 int pl1, pl2, tpp; string w;
                 Assert(p8d41.Pl1MinW == 15 && p8d41.Pl2MinW == 15 && p8d41.TppMinW == 95 && p8d41.TppMaxW == 240
+                    && p8d41.PostModeSwitchDelayMs == 1000 && p8d41.SplitPowerLimitAndTppWrites
+                    && p8d41.UseTwoByteThermalMode && p8d41.UseNativeMaxFanForBoost && p8d41.FanMaxGpu100Rpm == 58
+                    && HpBiosWmiClient.ResolveWireThermalModeByte(ThermalMode.Unleashed_L8) == (byte)ThermalMode.Performance_L7
+                    && !HardwareCoordinator.ShouldWriteModeForFan(true, false, 0)
+                    && !HardwareCoordinator.ShouldRefreshModeLease(false, false, DateTime.UtcNow.AddSeconds(-200), DateTime.UtcNow)
                     && HpBiosWmiClient.GetDojoTargetDeviceByte() == 0x00
                     && SafetyGuard.ValidatePowerLimits(15, 15, 95, out pl1, out pl2, out tpp, out w)
                     && pl1 == 15 && pl2 == 15 && tpp == 95
                     && SafetyGuard.ValidatePowerLimits(160, 160, 240, out pl1, out pl2, out tpp, out w)
-                    && pl1 == 160 && pl2 == 160 && tpp == 240, "8D41 15..160W PL / 95..240W TPP 或 LightBar 通道校验失败");
+                    && pl1 == 160 && pl2 == 160 && tpp == 240, "8D41 15..160W PL / 95..240W TPP / 纯2字节 GM1A / 原生 GM27(1) 强冷或 LightBar 通道校验失败");
 
                 // 2b. Darfon 0D62:54BF 单键 RGB 键盘 USB HID (MI_03) 报文构帧与 176-LED 亮度缩放校验
                 Assert(DojoKeyboardHidClient.LooksLikeDarfonVendorInterface(@"\\?\hid#vid_0d62&pid_54bf&mi_03#abc#{4d1e55b2-f16f-11cf-88cb-001111000030}")

@@ -116,8 +116,6 @@ namespace AXION
                 forceSim = true;
             }
 
-            if (!runSelfTest && string.IsNullOrEmpty(captureDir)) AppLogger.Initialize();
-
             // 1. CLI 自动化自检模式 (--selftest)
             if (runSelfTest)
             {
@@ -191,6 +189,7 @@ namespace AXION
                         : new AXION.Hardware.SystemTelemetryClient().ReadEnvironmentConflicts();
                     if (!pinnedSimBoard && HardwareCoordinator.IsSupportedBoard(envPre.BoardProduct))
                         BoardProfileRegistry.SelectBoard(envPre.BoardProduct);
+                    AppLogger.Initialize();
                     AppConfig cfg = pinnedSimBoard ? new AppConfig { ForceSimulationMode = true, ActivePresetId = "unleashed", StandardPresetId = "unleashed" } : ConfigStore.Load();
                     if (pinnedSimBoard && simAdvanced)
                     {

@@ -32,6 +32,7 @@ namespace AXION.Models
 
         public int FanMinNonZero100Rpm { get; set; }
         public int FanMaxSafe100Rpm { get; set; }
+        public int FanMaxGpu100Rpm { get; set; }
         public int FanBoostTarget100Rpm { get; set; }
         public int FanEmergencyCpu100Rpm { get; set; }
         public int FanEmergencyGpu100Rpm { get; set; }
@@ -48,6 +49,12 @@ namespace AXION.Models
         public bool HasPerKeyRgb { get; set; }
         public bool HasChassisLightBar { get; set; }
         public bool WmiControlsChassisLightBarOnly { get; set; }
+        public byte UnleashedModeByte { get; set; }
+        public bool UseTwoByteThermalMode { get; set; }
+        public bool UseNativeMaxFanForBoost { get; set; }
+        public bool RequiresUnleashedModeForManualFan { get; set; }
+        public int PostModeSwitchDelayMs { get; set; }
+        public bool SplitPowerLimitAndTppWrites { get; set; }
 
         public bool IsIntel { get { return string.Equals(CpuVendor, "Intel", StringComparison.OrdinalIgnoreCase); } }
         public bool IsAmd { get { return !IsIntel; } }
@@ -79,6 +86,7 @@ namespace AXION.Models
                 TppMaxW = 102,
                 FanMinNonZero100Rpm = 15,
                 FanMaxSafe100Rpm = 54,
+                FanMaxGpu100Rpm = 54,
                 FanBoostTarget100Rpm = 50,
                 FanEmergencyCpu100Rpm = 50,
                 FanEmergencyGpu100Rpm = 52,
@@ -92,7 +100,13 @@ namespace AXION.Models
                 UsePowerOverlay = false,
                 HasPerKeyRgb = false,
                 HasChassisLightBar = false,
-                WmiControlsChassisLightBarOnly = false
+                WmiControlsChassisLightBarOnly = false,
+                UnleashedModeByte = (byte)ThermalMode.Unleashed_L8,
+                UseTwoByteThermalMode = false,
+                UseNativeMaxFanForBoost = false,
+                RequiresUnleashedModeForManualFan = false,
+                PostModeSwitchDelayMs = 300,
+                SplitPowerLimitAndTppWrites = false
             };
         }
 
@@ -118,6 +132,7 @@ namespace AXION.Models
                 TppMaxW = 240,
                 FanMinNonZero100Rpm = 19,
                 FanMaxSafe100Rpm = 60,
+                FanMaxGpu100Rpm = 58,
                 FanBoostTarget100Rpm = 60,
                 FanEmergencyCpu100Rpm = 56,
                 FanEmergencyGpu100Rpm = 58,
@@ -131,7 +146,17 @@ namespace AXION.Models
                 UsePowerOverlay = true,
                 HasPerKeyRgb = true,
                 HasChassisLightBar = true,
-                WmiControlsChassisLightBarOnly = true
+                WmiControlsChassisLightBarOnly = true,
+                // 8D41 远程 SSH 实机实锤 (BIOS F.24 / EC 38.46 + OmenSuperHub 对照)：
+                // 1. GM1A 必须仅发 2 字节 {0xFF, mode}（发第 3 字节 0x01 会将 EC 控扇状态机锁死 ~120s！）；
+                // 2. 强冷走原生 GM27(1)，手动/曲线走 GM27(0)+GM2E（CPU<=60, GPU<=58 对齐 ACPI CPUF/GPUF）；
+                // 3. 性能/大师模式走 L7 (0x31) + 1000ms 延迟 + 分离写 PL1/PL2 与 TPP + 定时 GM10 保活。
+                UnleashedModeByte = (byte)ThermalMode.Performance_L7,
+                UseTwoByteThermalMode = true,
+                UseNativeMaxFanForBoost = true,
+                RequiresUnleashedModeForManualFan = false,
+                PostModeSwitchDelayMs = 1000,
+                SplitPowerLimitAndTppWrites = true
             };
         }
     }

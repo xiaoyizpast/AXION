@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$version = '1.3.0'
+$version = '1.3.1'
 $setup = Join-Path $dist "AXION-Setup-v$version-x64.exe"
 $zip = Join-Path $dist "AXION-v$version-Portable-x64.zip"
 $exe = Join-Path $root 'AXION.exe'
@@ -14,7 +14,7 @@ foreach ($file in @($setup, $zip, $exe)) {
     }
 }
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($setup))
-$files = @('AXION.exe','README.md','DISCLAIMER.md','LICENSE','docs\GUIDE.md','docs\overview.png','Assets\AXION.ico')
+$files = @('AXION.exe','README.md','DISCLAIMER.md','LICENSE','docs\GUIDE.md','docs\overview.png','Assets\AXION.ico','Resources\PawnModules\AMDFamily17.bin','Resources\PawnModules\RyzenSMU.bin','Resources\PawnModules\IntelMSR.bin','Resources\PawnModules\COPYING')
 foreach ($rel in $files) {
     $stream = $assembly.GetManifestResourceStream('AXION.Payload.' + (Split-Path -Leaf $rel))
     if (!$stream) { throw "Missing resource: $rel" }
@@ -46,20 +46,33 @@ try {
 Write-Host "PASS  $($files.Count) setup resources, embedded disclaimer, checksums and versions"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-$portable = @($files | Where-Object { $_ -ne 'Assets\AXION.ico' }) + @('Run-AXION-Admin.bat','Run-AXION-Sim.bat')
+$portableMap = @{
+    'AXION.exe' = 'AXION.exe'
+    'README.md' = 'README.md'
+    'DISCLAIMER.md' = 'DISCLAIMER.md'
+    'LICENSE' = 'LICENSE'
+    'docs\GUIDE.md' = 'docs\GUIDE.md'
+    'docs\overview.png' = 'docs\overview.png'
+    'Run-AXION-Admin.bat' = 'Run-AXION-Admin.bat'
+    'Run-AXION-Sim.bat' = 'Run-AXION-Sim.bat'
+    'modules\AMDFamily17.bin' = 'Resources\PawnModules\AMDFamily17.bin'
+    'modules\RyzenSMU.bin' = 'Resources\PawnModules\RyzenSMU.bin'
+    'modules\IntelMSR.bin' = 'Resources\PawnModules\IntelMSR.bin'
+    'modules\COPYING' = 'Resources\PawnModules\COPYING'
+}
 try {
     $seen = @()
     foreach ($entry in $archive.Entries) {
         $rel = $entry.FullName.Replace('/', '\')
-        if ($portable -notcontains $rel -or $seen -contains $rel) { throw "Unexpected file: $rel" }
+        if (-not $portableMap.ContainsKey($rel) -or $seen -contains $rel) { throw "Unexpected file: $rel" }
         $reader = $entry.Open()
         try { $got = (Get-FileHash -InputStream $reader -Algorithm SHA256).Hash }
         finally { $reader.Dispose() }
-        $expected = (Get-FileHash -LiteralPath (Join-Path $root $rel) -Algorithm SHA256).Hash
+        $expected = (Get-FileHash -LiteralPath (Join-Path $root $portableMap[$rel]) -Algorithm SHA256).Hash
         if ($got -ne $expected) { throw "ZIP entry mismatch: $rel" }
         $seen += $rel
     }
-    if ($seen.Count -ne $portable.Count) { throw 'Incomplete portable ZIP' }
+    if ($seen.Count -ne $portableMap.Count) { throw 'Incomplete portable ZIP' }
 } finally { $archive.Dispose() }
 Write-Host "PASS  $($seen.Count) portable files"
 foreach ($arg in @('--guard','--guard-test','--selftest')) {

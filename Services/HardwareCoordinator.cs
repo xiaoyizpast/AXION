@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Security.Principal;
+using System.ServiceProcess;
 using System.Threading;
 using AXION.Hardware;
 using AXION.Models;
@@ -156,8 +157,9 @@ namespace AXION.Services
                 BoardProfile bp = BoardProfileRegistry.Active;
                 string id = bp != null ? bp.BoardId : HardwareConstants.ExpectedBoardId;
                 string statusSuffix = (bp != null && bp.IsExperimental) ? " · 实验性" : "";
+                string detectedBoard = (_cachedEnv != null && !string.IsNullOrWhiteSpace(_cachedEnv.BoardProduct)) ? _cachedEnv.BoardProduct.Trim() : "未知";
                 return _isolated || _forceSimByCli ? "模拟预览，硬件写入已禁用" :
-                    !_boardVerified ? ("未确认受支持主板（" + BoardProfileRegistry.GetSupportedBoardsSummary() + "），已禁用实机控制") :
+                    !_boardVerified ? ("当前主板 " + detectedBoard + " 未在支持列表（" + BoardProfileRegistry.GetSupportedBoardsSummary() + "），已锁定模拟模式") :
                     !_isAdmin ? "标准权限，当前使用模拟配置" :
                     IsSimulationMode ? "模拟模式，配置独立保存" : (id + " · 实机模式" + statusSuffix);
             }
@@ -168,6 +170,11 @@ namespace AXION.Services
         }
         public bool BoardVerified { get { return _boardVerified; } }
         public bool Isolated { get { return _isolated; } }
+        public bool PawnIoDriverInstalled { get { return _pawnIo.IsDriverInstalled; } }
+        public bool PawnIoSmuReady { get { return _pawnIo.SmuReady; } }
+        public bool PawnIoMsrReady { get { return _pawnIo.MsrReady; } }
+        public string PawnIoDiagnosticSummary { get { return IsSimulationMode ? "模拟模式 · 未加载真实 PawnIO 驱动" : _pawnIo.DiagnosticSummary; } }
+        public string DetectedBoardProduct { get { return (_cachedEnv != null && !string.IsNullOrWhiteSpace(_cachedEnv.BoardProduct)) ? _cachedEnv.BoardProduct.Trim() : ""; } }
         private bool _isAdmin;
         private bool _forceSimByCli;
         private bool _lastPowerOnline;
@@ -377,11 +384,49 @@ namespace AXION.Services
                     _fanError = "";
                     ReleaseFan();
                 }
+                SyncActivePresetPowerOnStartup();
                 _guard.Pulse();
             }
 
             // 启动 1 秒后台守护定时器
             _loopTimer = new Timer(OnLoopTimer, null, 1000, 1000);
+        }
+
+        private void SyncActivePresetPowerOnStartup()
+        {
+            if (IsSimulationMode || !_liveReady || _cachedGfxMode == GraphicsMode.UmaOnly) return;
+            PresetProfile p = _config.GetActivePreset();
+            if (!ShouldRestorePowerAfterModeWrite(true, Advanced, p.Id)) return;
+            try
+            {
+                ThermalMode tm = (ThermalMode)p.ThermalModeByte;
+                bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios) && !_fanEngine.Protected;
+                ThermalMode wireTm = famcAuto ? tm : ResolveFanControlThermalMode(p);
+                HardwareOpResult rMode = _wmi.SetThermalMode(wireTm, famcAuto);
+                if (rMode.Success)
+                {
+                    _lastAppliedHpcmByte = (byte)wireTm;
+                    _lastFamcAuto = famcAuto;
+                    _lastModeWriteUtc = famcAuto ? DateTime.MinValue : DateTime.UtcNow;
+                }
+                int settleMs = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.PostModeSwitchDelayMs : 300;
+                Thread.Sleep(settleMs);
+                _wmi.SetGpuPowerPolicy(Advanced ? p.GpuCtgp : true, p.GpuPpab, _cachedDState, _cachedGpst);
+                bool applyTpp = !Advanced || tm == ThermalMode.Performance_L7 || tm == ThermalMode.Unleashed_L8;
+                int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                HardwareOpResult rPwr = _wmi.SetPowerLimits(Math.Max(pl1Min, p.CpuPl1W - _irPl1ReductionW), p.CpuPl2W, p.TppW, applyTpp);
+                if (rPwr.Success)
+                    AppLogger.Audit("CORE", string.Format("启动同步当前预设「{0}」功耗墙成功 (PL1={1}W / PL2={2}W / TPP={3}W)", p.Name, p.CpuPl1W, p.CpuPl2W, p.TppW));
+                else
+                    AppLogger.Warn("CORE", "启动同步预设功耗墙未完全生效", rPwr.UserMessage);
+                _lastSentFanCpu100 = -1;
+                _lastSentFanGpu100 = -1;
+                _forceWmiRefresh = true;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CORE", "启动同步预设功耗墙异常", ex.Message);
+            }
         }
 
         internal static bool ValidPreflight(TelemetrySnapshot s, int fanCpu, int fanGpu)
@@ -629,6 +674,11 @@ namespace AXION.Services
                 _cachedIrTempC = _wmi.TryGetIrTemp(out ir) && ir < 255 ? ir : 0;
                 bool mf;
                 if (_wmi.TryGetMaxFan(out mf)) _cachedMaxFan = mf;
+                if (_tickCounter % 30 == 1)
+                {
+                    int fc; bool ocp, otp;
+                    _wmi.TryGetFanCountAndProtection(out fc, out ocp, out otp);
+                }
 
                 HpWmiPowerReadback pr;
                 _cachedPowerReadback = _wmi.TryGetPowerLimits(out pr) ? pr : null;
@@ -893,14 +943,32 @@ namespace AXION.Services
         internal static bool ShouldRefreshModeLease(bool shouldUseBiosAuto, bool lastFamcAuto, DateTime lastModeWriteUtc, DateTime nowUtc)
         {
             if (shouldUseBiosAuto || lastFamcAuto) return false;
+            if (BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UseTwoByteThermalMode) return false;
             return lastModeWriteUtc == DateTime.MinValue || (nowUtc - lastModeWriteUtc).TotalSeconds >= ModeLeaseRefreshSeconds;
         }
 
         internal static bool ShouldWriteModeForFan(bool lastFamcAuto, bool readjust, int retryCount, bool forceModeRefresh = false)
         {
+            // 2-byte GM1A boards (e.g., 8D41) control fans directly via GM27/GM2E without spamming GM1A.
+            if (BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UseTwoByteThermalMode)
+                return false;
             // Leave BIOS auto mode via GM1A, renew before the 8F06 EC's ~120s failsafe expires,
             // force on immediate boost entry, or re-assert on the final readback retry.
             return lastFamcAuto || forceModeRefresh || (readjust && retryCount >= 2);
+        }
+
+        internal static bool ShouldRestorePowerAfterModeWrite(bool modeWritten, bool advanced, string presetId)
+        {
+            if (!modeWritten) return false;
+            return advanced || string.Equals(presetId, "unleashed", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static ThermalMode ResolveFanControlThermalMode(PresetProfile profile)
+        {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            if (bp != null && bp.RequiresUnleashedModeForManualFan)
+                return ThermalMode.Unleashed_L8;
+            return profile != null ? (ThermalMode)profile.ThermalModeByte : ThermalMode.Balanced_L2;
         }
 
         private HardwareOpResult SendFanTargets(FanEvaluationResult eval, PresetProfile profile, bool readjust, bool forceModeRefresh, bool isLeaseRenewal)
@@ -915,34 +983,63 @@ namespace AXION.Services
             if (eval.ShouldUseBiosAuto) return ReleaseFan();
             if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，已拒绝软件定速");
             _guard.Arm();
+
+            BoardProfile bp = BoardProfileRegistry.Active;
+            bool twoByteBoard = bp != null && bp.UseTwoByteThermalMode;
+            if (twoByteBoard)
+            {
+                // 8D41 (2字节 GM1A) 实机验证路径：
+                // 强冷直走原生 GM27(1) 瞬间拉满 5800-6000 RPM；手动/曲线走 GM10 保活 + GM27(0) + GM2E，绝不重复刷 GM1A！
+                int fc; bool ocp, otp;
+                _wmi.TryGetFanCountAndProtection(out fc, out ocp, out otp);
+                if (bp.UseNativeMaxFanForBoost && (_boost || eval.ThermalOverrideActive))
+                {
+                    HardwareOpResult maxRes = _wmi.SetMaxFanOrKeepalive(true);
+                    if (maxRes.Success) _lastFamcAuto = false;
+                    return maxRes;
+                }
+                HardwareOpResult keep2 = _wmi.SetMaxFanOrKeepalive(false);
+                HardwareOpResult speed2 = _wmi.SetFanSpeed100Rpm(eval.TargetCpu100Rpm, eval.TargetGpu100Rpm);
+                if (speed2.Success) _lastFamcAuto = false;
+                return speed2.Success ? keep2 : speed2;
+            }
+
             bool needModeWrite = ShouldWriteModeForFan(_lastFamcAuto, readjust, _readback.Retries, forceModeRefresh);
             bool reassertedWhileManual = needModeWrite && !_lastFamcAuto;
+            ThermalMode fanThermalMode = ResolveFanControlThermalMode(profile);
+            if (!needModeWrite && _lastAppliedHpcmByte != (byte)fanThermalMode)
+                needModeWrite = true;
             HardwareOpResult mode = null;
             if (needModeWrite)
             {
                 if (reassertedWhileManual && readjust && !forceModeRefresh)
                     AppLogger.Audit("FAN", string.Format("风扇连续偏离目标（第 {0} 次重试），重申 GM1A 接管并同步功耗策略", _readback.Retries));
                 else if (isLeaseRenewal)
-                    AppLogger.Info("FAN", "主动续期 GM1A (FAMC=0) 以防 8F06 固件 120s 看门狗收回控扇");
-                mode=_wmi.SetThermalMode((ThermalMode)profile.ThermalModeByte,false);
+                    AppLogger.Info("FAN", "主动续期 GM1A (FAMC=0) 以防固件 120s 看门狗收回控扇");
+                mode=_wmi.SetThermalMode(fanThermalMode,false);
                 if (mode.Success)
                 {
-                    _lastAppliedHpcmByte=profile.ThermalModeByte;
+                    _lastAppliedHpcmByte=(byte)fanThermalMode;
                     _lastFamcAuto=false;
                     _lastModeWriteUtc=DateTime.UtcNow;
+                    // 等待 EC 完成 GM1A 异步模式切换后再下发 GM27+GM2E 与功耗策略，防止 EC 吞掉紧随其后的控扇指令或回落 55W
+                    int boardSettleMs = bp != null ? bp.PostModeSwitchDelayMs : 300;
+                    int waitMs = eval.ThermalOverrideActive ? Math.Min(200, boardSettleMs) : boardSettleMs;
+                    if (waitMs > 0) Thread.Sleep(waitMs);
                 }
                 else if (!eval.ThermalOverrideActive) return mode;
             }
             HardwareOpResult keep=_wmi.SetMaxFanOrKeepalive(false);
             HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(eval.TargetCpu100Rpm,eval.TargetGpu100Rpm);
-            if (reassertedWhileManual && mode != null && mode.Success && Advanced)
+            if (ShouldRestorePowerAfterModeWrite(mode != null && mode.Success, Advanced, profile.Id))
             {
-                // GM1A may reset firmware NPCF limits on 8F06; restore active power policy after re-assert.
-                Thread.Sleep(300);
-                _wmi.SetGpuPowerPolicy(profile.GpuCtgp, profile.GpuPpab, _cachedDState, _cachedGpst);
-                bool applyTpp = profile.ThermalModeByte == (byte)ThermalMode.Performance_L7
-                    || profile.ThermalModeByte == (byte)ThermalMode.Unleashed_L8;
-                int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
+                // 无论初次切出 BIOS 自动控扇、强冷还是 90s 租约续期，GM1A 都可能把固件 OSPL/NPCF 重置为默认 55W，必须立即补写回当前预设功耗墙！
+                bool umaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
+                if (!umaOnly)
+                    _wmi.SetGpuPowerPolicy(Advanced ? profile.GpuCtgp : true, profile.GpuPpab, _cachedDState, _cachedGpst);
+                bool applyTpp = !umaOnly && (!Advanced || profile.ThermalModeByte == (byte)ThermalMode.Performance_L7
+                    || profile.ThermalModeByte == (byte)ThermalMode.Unleashed_L8);
+                int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
                 _wmi.SetPowerLimits(Math.Max(pl1Min, profile.CpuPl1W - _irPl1ReductionW),
                     profile.CpuPl2W, profile.TppW, applyTpp);
                 _forceWmiRefresh = true;
@@ -954,6 +1051,19 @@ namespace AXION.Services
 
         private HardwareOpResult ReleaseFan()
         {
+            bool twoByteBoard = BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UseTwoByteThermalMode;
+            if (twoByteBoard)
+            {
+                HardwareOpResult keep2 = _wmi.SetMaxFanOrKeepalive(false);
+                HardwareOpResult speed2 = _wmi.SetFanSpeed100Rpm(0, 0);
+                if (speed2.Success && keep2.Success)
+                {
+                    _lastFamcAuto = true;
+                    _lastModeWriteUtc = DateTime.MinValue;
+                    if (_guard != null) _guard.Released();
+                }
+                return speed2.Success ? keep2 : speed2;
+            }
             HardwareOpResult automatic = _lastFamcAuto && (_guard==null || !_guard.OwnsFan) ? null :
                 _wmi.SetThermalMode((ThermalMode)_lastAppliedHpcmByte, true);
             HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(0,0);
@@ -1061,13 +1171,14 @@ namespace AXION.Services
                 bool sim = IsSimulationMode;
                 ThermalMode tm = (ThermalMode)p.ThermalModeByte;
                 bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios) && !_fanEngine.Protected;
+                ThermalMode wireTm = famcAuto ? tm : ResolveFanControlThermalMode(p);
                 if (!sim)
                 {
                     if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不能切换模式");
                     if (!famcAuto) _guard.Arm();
-                    HardwareOpResult r1 = _wmi.SetThermalMode(tm, famcAuto);
+                    HardwareOpResult r1 = _wmi.SetThermalMode(wireTm, famcAuto);
                     if (!r1.Success) return HardwareOpResult.Fail("未切换预设，模式写入失败。" + r1.UserMessage);
-                    _lastAppliedHpcmByte = (byte)tm;
+                    _lastAppliedHpcmByte = (byte)wireTm;
                     _lastFamcAuto = famcAuto;
                     _lastModeWriteUtc = famcAuto ? DateTime.MinValue : DateTime.UtcNow;
                 }
@@ -1092,7 +1203,8 @@ namespace AXION.Services
                     {
                         if (string.Equals(p.Id, "unleashed", StringComparison.OrdinalIgnoreCase))
                         {
-                            Thread.Sleep(300);
+                            int settleMs = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.PostModeSwitchDelayMs : 300;
+                            Thread.Sleep(settleMs);
                             bool umaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
                             int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
                             HardwareOpResult rg = umaOnly ? HardwareOpResult.Ok("核显模式跳过独显策略") : _wmi.SetGpuPowerPolicy(true, p.GpuPpab, _cachedDState, _cachedGpst);
@@ -1134,8 +1246,9 @@ namespace AXION.Services
                     return HardwareOpResult.Ok("已切换预设（模拟模式）: " + p.Name, true);
                 }
 
-                // 等待 EC 稳定再触发 NPCF 联动
-                Thread.Sleep(300);
+                // 等待 EC 完成异步模式切换再触发 GM22 + GM29（8F06=300ms，8D41 Intel=1000ms 对齐 OSH/OXH 防回写 45W）
+                int postModeDelayMs = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.PostModeSwitchDelayMs : 300;
+                Thread.Sleep(postModeDelayMs);
 
                 // 步骤 2：下发 GM22 (CTGP + PPAB，纯核显模式下独显关闭自动跳过)
                 bool isUmaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
@@ -1318,7 +1431,8 @@ namespace AXION.Services
                 _lastAppliedHpcmByte = (byte)mode;
                 _lastFamcAuto = famcAuto;
                 _lastModeWriteUtc = famcAuto ? DateTime.MinValue : DateTime.UtcNow;
-                Thread.Sleep(300);
+                int postModeDelayMs = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.PostModeSwitchDelayMs : 300;
+                Thread.Sleep(postModeDelayMs);
                 var gpu = _wmi.SetGpuPowerPolicy(p.GpuCtgp, p.GpuPpab, _cachedDState, _cachedGpst);
                 bool applyTpp = mode == ThermalMode.Performance_L7 || mode == ThermalMode.Unleashed_L8;
                 int pl1Min = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.Pl1MinW : HardwareConstants.Pl1MinW;
@@ -1699,33 +1813,70 @@ namespace AXION.Services
         }
 
         /// <summary>
-        /// 温和结束可能抢写功耗墙/风扇/键盘灯光的 OmenCommandCenterBackground 进程。
+        /// 温和停止可能抢写功耗墙/风扇/键盘灯光的 OGH 后台进程与 HPOmenCap 服务（均为临时停止，重启电脑即可恢复，不卸载原版 OGH）。
         /// </summary>
         public HardwareOpResult TryStopOghConflictProcess()
         {
             try
             {
                 if (IsSimulationMode) return HardwareOpResult.Fail("模拟模式不会结束真实进程");
-                int killed = 0;
-                System.Diagnostics.Process[] ps = System.Diagnostics.Process.GetProcessesByName("OmenCommandCenterBackground");
-                for (int i = 0; i < ps.Length; i++)
+                List<string> stopped = new List<string>();
+                try
                 {
-                    try { ps[i].Kill(); killed++; }
-                    catch { }
-                    finally { try { ps[i].Dispose(); } catch { } }
+                    using (ServiceController sc = new ServiceController("HPOmenCap"))
+                    {
+                        if (sc.Status == ServiceControllerStatus.Running || sc.Status == ServiceControllerStatus.StartPending)
+                        {
+                            sc.Stop();
+                            sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(4));
+                            stopped.Add("HPOmenCap 服务");
+                        }
+                    }
                 }
+                catch { }
+
+                string[] targets = new string[] { "OmenCommandCenterBackground", "HP.Omen.OmenCommandCenter", "OmenOverlay" };
+                int killed = 0;
+                for (int t = 0; t < targets.Length; t++)
+                {
+                    System.Diagnostics.Process[] ps = System.Diagnostics.Process.GetProcessesByName(targets[t]);
+                    for (int i = 0; i < ps.Length; i++)
+                    {
+                        try { ps[i].Kill(); killed++; }
+                        catch { }
+                        finally { try { ps[i].Dispose(); } catch { } }
+                    }
+                }
+                if (killed > 0) stopped.Add(string.Format("OGH 后台进程 ({0} 个)", killed));
+
                 _cachedEnv = _sys.ReadEnvironmentConflicts();
                 PollTelemetryTick();
-                if (killed > 0)
+                if (stopped.Count > 0)
                 {
-                    AppLogger.Audit("CONFLICT", "已结束 OmenCommandCenterBackground 后台进程，消除功耗/风扇/灯效抢写");
-                    return HardwareOpResult.Ok("已结束 OmenCommandCenterBackground 抢写进程");
+                    string summary = string.Join("、", stopped.ToArray());
+                    AppLogger.Audit("CONFLICT", "已临时停用 OGH 冲突组件：" + summary);
+                    return HardwareOpResult.Ok("已临时停用：" + summary + "（可消除风扇与 55W 功耗墙抢写）");
                 }
-                return HardwareOpResult.Ok("未检测到运行中的 OmenCommandCenterBackground 进程");
+                return HardwareOpResult.Ok("未检测到运行中的 OGH 后台进程或 HPOmenCap 服务");
             }
             catch (Exception ex)
             {
-                return HardwareOpResult.Fail("结束 OGH 后台进程失败（请确保管理员运行）", ex.Message);
+                return HardwareOpResult.Fail("停止 OGH 冲突组件失败（请确保管理员运行）", ex.Message);
+            }
+        }
+
+        public HardwareOpResult ReconnectPawnIo()
+        {
+            lock (_commands)
+            {
+                if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                if (IsSimulationMode) return HardwareOpResult.Fail("模拟模式无需连接真实 PawnIO 驱动");
+                _pawnIo.Reinitialize();
+                _forceWmiRefresh = true;
+                PollTelemetryTick();
+                bool ok = _pawnIo.IsIntelPlatform ? _pawnIo.MsrReady : (_pawnIo.MsrReady && _pawnIo.SmuReady);
+                if (ok) return HardwareOpResult.Ok("PawnIO 已重新连接：" + _pawnIo.DiagnosticSummary);
+                return HardwareOpResult.Fail(_pawnIo.DiagnosticSummary);
             }
         }
 

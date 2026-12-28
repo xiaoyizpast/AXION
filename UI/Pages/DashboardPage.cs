@@ -70,9 +70,9 @@ namespace AXION.UI.Pages
             _notice.TextWrapping=TextWrapping.Wrap;
             _notice.TextTrimming=TextTrimming.None;
             G.Put(alerts,_notice);
-            _stopOgh=UiFactory.CreateSecondaryButton("暂时结束 OGH 后台", delegate
+            _stopOgh=UiFactory.CreateSecondaryButton("暂时停用 OGH 冲突", delegate
             {
-                if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this),"暂时结束 OMEN 后台进程","将关闭 OmenCommandCenterBackground，消除与 AXION 同时抢写风扇、功耗与灯光的问题。官方控制中心的部分后台功能会暂时停止，重新打开 OGH 即可恢复。","确认结束"))
+                if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this),"暂时停用 OMEN 冲突服务与后台进程","将临时停止 HPOmenCap 服务并关闭 OmenCommandCenterBackground，消除与 AXION 同时抢写风扇、55W 功耗墙与键盘灯光的问题。此操作不会卸载原版 OGH，重启电脑或重新打开 OGH 即可恢复。","确认停用"))
                     Result(_coord.TryStopOghConflictProcess());
             });
             G.Put(alerts,_stopOgh,1);
@@ -525,14 +525,26 @@ namespace AXION.UI.Pages
         {
             if(s==null)return;
             RefreshPreset();
+            bool hasOghConflict = !s.IsSimulationMode && (s.OghBackgroundRunning || s.HpoCapRunning);
+            string oghDesc = (s.OghBackgroundRunning && s.HpoCapRunning)
+                ? "检测到 OMEN 后台进程与 HPOmenCap 服务正在运行，可能抢写风扇控制与 55W 功耗墙。"
+                : s.HpoCapRunning
+                    ? "检测到 HPOmenCap 系统服务正在运行，可能抢写风扇控制与功耗墙。"
+                    : "检测到 OMEN 后台进程正在运行，可能同时修改风扇、功耗限制和键盘灯光。";
+            string unverifiedBoard = (!_coord.BoardVerified && !_coord.Isolated)
+                ? string.Format("检测到当前主板「{0}」尚未在适配列表中（当前支持 {1}），已锁定安全模拟模式，无法控制真实风扇与功耗。",
+                    string.IsNullOrEmpty(_coord.DetectedBoardProduct) ? "未知" : _coord.DetectedBoardProduct,
+                    BoardProfileRegistry.GetSupportedBoardsSummary())
+                : "";
             string alert=s.ThermalOverrideActive ? "高温保护已接管风扇，待温度恢复后自动解除。" :
+                !string.IsNullOrEmpty(unverifiedBoard) ? unverifiedBoard :
                 s.CoCrashGuardTripped ? "上次降压会话异常中断，已跳过本次自动降压。" :
-                s.OghBackgroundRunning && !s.IsSimulationMode ? "检测到 OMEN 后台进程，可能同时修改风扇、功耗限制和键盘灯光。" : "";
+                hasOghConflict ? oghDesc : "";
             if(!string.IsNullOrEmpty(s.LastErrorSummary)) alert+= "  "+s.LastErrorSummary;
             if(s.CpuTempC<=0) alert+="  CPU 温度暂不可用。";
             if(s.IrReductionW>0)alert+=string.Format("  机身温控正在限制功耗，PL1 目标为 {0} W。",Math.Max(15,_coord.Config.GetActivePreset().CpuPl1W-s.IrReductionW));
             _alert.Visibility=alert.Length==0?Visibility.Collapsed:Visibility.Visible;
-            _stopOgh.Visibility=s.OghBackgroundRunning && !s.IsSimulationMode ? Visibility.Visible:Visibility.Collapsed;
+            _stopOgh.Visibility=hasOghConflict ? Visibility.Visible:Visibility.Collapsed;
             _notice.Text=alert.Trim();
             _notice.Foreground=s.ThermalOverrideActive?G.Red:UiFactory.AccentAmber;
             FitHeight();
