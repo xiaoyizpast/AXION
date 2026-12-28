@@ -6,7 +6,7 @@ AXION 把 CPU 与 GPU 温度、双风扇转速、性能档位和键盘灯光放�
 
 **当前支持多主板档案：HP OMEN 16 (`8F06`，已验证) 与 HP OMEN MAX 16 2025 (`8D41`，实验性)。** 详见 [多主板硬件档案对比](docs/BOARD_PROFILES.md)。同系列笔记本可能使用不同主板。首次使用请先阅读 [使用风险与免责条款](DISCLAIMER.md)，不确定机型时使用模拟模式。
 
-[使用指南](docs/GUIDE.md) · [多主板档案](docs/BOARD_PROFILES.md) · [构建与验证](#构建与验证) · [许可证](LICENSE)
+[使用指南](docs/GUIDE.md) · [多主板档案](docs/BOARD_PROFILES.md) · [构建与验证](#构建与验证) · [贡献者](#贡献者) · [许可证](LICENSE)
 
 ![AXION 普通模式总览，显示四档调度、两条温度曲线和自动与强冷两个风扇选项。截图使用模拟数据。](docs/overview.png)
 
@@ -84,6 +84,40 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 当前版本包含 28 组自动化自检（含多主板 `8F06`/`8D41` 护栏、Darfon `0D62:54BF` 单键键盘 HID 构帧、无驱 CPU 遥测、自定义预设增删与分机型更新路由）和 WPF 页面渲染检查。`1.3.0` 新增 `8D41`（HP OMEN MAX 16 2025）完整多主板支持（`15–160 W` PL1/PL2、`95–240 W` TPP、`6000 RPM` 风扇、Win11 Power Overlay、纯核显启动兜底、基础版大师模式功耗面板、双路独立灯光控制）及分机型更新通道路由。单轮实测无法排除偶发故障，手动曲线、过热保护和异常恢复仍需更多实机验证。
 
 如需反馈，请附上版本号、主板型号、BIOS 版本、供电状态、当前档位、复现步骤以及目标和实测 RPM。日志请仅截取相关片段，并隐去用户名、路径、序列号及其他个人信息。若风扇持续无响应或温度异常，优先停止高负载，不要为复现问题反复施加负载。
+
+## 贡献者
+
+感谢以下机主为 AXION 多机型适配提供实机硬件采集、现场联调与测试反馈：
+
+<table>
+  <tr>
+    <td align="center" width="140">
+      <img src="docs/contributors/max-phoenix.png" width="68" height="68" alt="Phoenix °"/><br/>
+      <b>Phoenix °</b><br/>
+      <sub>暗影精灵 MAX</sub>
+    </td>
+    <td align="center" width="140">
+      <img src="docs/contributors/max-yang.png" width="68" height="68" alt="洋"/><br/>
+      <b>洋</b><br/>
+      <sub>暗影精灵 MAX</sub>
+    </td>
+    <td align="center" width="140">
+      <img src="docs/contributors/omen11-weic.png" width="68" height="68" alt="维C（备战四级）"/><br/>
+      <b>维C（备战四级）</b><br/>
+      <sub>暗影精灵 11</sub>
+    </td>
+    <td align="center" width="140">
+      <img src="docs/contributors/omen11-mcfeijijun.png" width="68" height="68" alt="MC飞机君"/><br/>
+      <b>MC飞机君</b><br/>
+      <sub>暗影精灵 11</sub>
+    </td>
+    <td align="center" width="140">
+      <img src="docs/contributors/omen11-buzhidao.png" width="68" height="68" alt="不知道"/><br/>
+      <b>不知道</b><br/>
+      <sub>暗影精灵 11</sub>
+    </td>
+  </tr>
+</table>
 
 ## 许可与致谢
 
