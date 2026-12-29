@@ -52,9 +52,22 @@ namespace AXION.Hardware
                 try
                 {
                     ManagementScope scope = new ManagementScope(@"root\HP\InstrumentedBIOS");
+                    scope.Options.Timeout = TimeSpan.FromSeconds(3);
                     scope.Connect();
+                    EnumerationOptions opts = new EnumerationOptions
+                    {
+                        Timeout = TimeSpan.FromSeconds(3),
+                        ReturnImmediately = true,
+                        Rewindable = false
+                    };
+                    string query = "SELECT Name, CurrentValue, Value FROM HP_BIOSSetting WHERE " +
+                        "Name = 'Battery Health Manager' OR " +
+                        "Name = 'Adaptive Battery Extender' OR " +
+                        "Name = 'Adaptive Battery Extender Status' OR " +
+                        "Name = 'Fan Always On' OR " +
+                        "Name = 'Keyboard Backlight Timeout'";
                     int found = 0;
-                    using (ManagementObjectSearcher s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM HP_BIOSSetting")))
+                    using (ManagementObjectSearcher s = new ManagementObjectSearcher(scope, new ObjectQuery(query), opts))
                     using (ManagementObjectCollection col = s.Get())
                     {
                         foreach (ManagementObject mo in col)

@@ -202,7 +202,9 @@ namespace AXION.Services
 
         // 缓存低频查询项
         private HpBiosSettingsSnapshot _cachedBiosSnap = new HpBiosSettingsSnapshot();
-        private EnvironmentConflictInfo _cachedEnv = new EnvironmentConflictInfo();
+        private volatile EnvironmentConflictInfo _cachedEnv = new EnvironmentConflictInfo();
+        private int _lowFreqRefreshBusy;
+        private int _auxTickBusy;
         private GraphicsMode _cachedGfxMode = GraphicsMode.Discrete;
         private byte _cachedDState = 0;
         private byte _cachedGpst = 87;
@@ -453,6 +455,9 @@ namespace AXION.Services
         private void OnLoopTimer(object state)
         {
             if (_disposed || Interlocked.Exchange(ref _loopBusy,1) != 0) return;
+            bool runAuxTick = false;
+            bool runLowFreqRefresh = false;
+            TelemetrySnapshot auxSnap = null;
             try
             {
                 lock (_commands)
@@ -488,20 +493,64 @@ namespace AXION.Services
                         }
                         _guard.Pulse();
                     }
+                    if (!_isolated && (_tickCounter % 15 == 1 || _cachedDrives.Count == 0))
+                        runLowFreqRefresh = true;
                     if (_tickCounter % 3 == 0)
                     {
-                        TelemetrySnapshot snap = Latest;
-                        if (Advanced)
-                        {
-                            _automation.Tick(this, snap);
-                            _procOpt.Tick(_config, snap.PowerOnline, IsSimulationMode);
-                        }
-                        if (_config.Lighting != null && _config.Lighting.TempSyncMode)
-                        {
-                            int hot = Math.Max(snap.CpuTempC, snap.GpuAvailable ? snap.GpuTempC : 0);
-                            _lighting.ApplyTemperatureReactive(_config.Lighting, hot, IsSimulationMode);
-                        }
+                        runAuxTick = true;
+                        auxSnap = Latest;
                     }
+                }
+
+                // 将低频磁盘/环境/电源计划查询与自动化进程扫描移出 _commands 锁，防止慢 IO 阻塞 1s 温控心跳
+                if (runLowFreqRefresh && Interlocked.CompareExchange(ref _lowFreqRefreshBusy, 1, 0) == 0)
+                {
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try
+                        {
+                            if (_disposed) return;
+                            EnvironmentConflictInfo env = _sys.ReadEnvironmentConflicts();
+                            List<DiskDriveInfo> drives = SystemTelemetryClient.ReadFixedDrives();
+                            string resText = SystemTelemetryClient.GetCurrentResolutionText();
+                            string planKey = SystemTelemetryClient.GetActiveWindowsPowerPlanKey();
+                            lock (_stateLock)
+                            {
+                                _cachedEnv = env;
+                                _cachedDrives = drives;
+                                _cachedResolution = resText;
+                                _cachedPowerPlan = planKey;
+                            }
+                        }
+                        catch { }
+                        finally { Interlocked.Exchange(ref _lowFreqRefreshBusy, 0); }
+                    });
+                }
+
+                if (runAuxTick && auxSnap != null && Interlocked.CompareExchange(ref _auxTickBusy, 1, 0) == 0)
+                {
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try
+                        {
+                            if (_disposed || _guardFailed) return;
+                            if (Advanced)
+                            {
+                                _automation.Tick(this, auxSnap);
+                                _procOpt.Tick(_config, auxSnap.PowerOnline, IsSimulationMode);
+                            }
+                            if (_config.Lighting != null && _config.Lighting.TempSyncMode)
+                            {
+                                int hot = Math.Max(auxSnap.CpuTempC, auxSnap.GpuAvailable ? auxSnap.GpuTempC : 0);
+                                _lighting.ApplyTemperatureReactive(_config.Lighting, hot, IsSimulationMode);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLogger.Warn("LOOP", "后台辅助周期异常", ex.Message);
+                        }
+                        finally { Interlocked.Exchange(ref _auxTickBusy, 0); }
+                    });
                 }
             }
             catch (Exception ex)
@@ -546,26 +595,36 @@ namespace AXION.Services
                 snap.CurrentRefreshRateHz = SystemTelemetryClient.GetCurrentRefreshRateHz();
                 snap.WinKeyLocked = sim ? _simWinLock : _hooks.IsWinLocked;
 
-                // 每 10 秒刷新一次低频环境/BIOS/磁盘/电源计划项
-                if (_tickCounter % 10 == 1 || _cachedDrives.Count == 0)
+                // 启动首帧同步填充一次磁盘/分辨率/电源计划，之后由 OnLoopTimer 在锁外异步低频刷新；
+                // HP_BIOSSetting (213项全表 WMI 耗时 >1.3s) 仅在启动和修改电池养护时读取，绝不进入 1s 温控循环。
+                if (_cachedDrives.Count == 0 && !control)
                 {
-                    _cachedEnv = _sys.ReadEnvironmentConflicts();
                     _cachedDrives = SystemTelemetryClient.ReadFixedDrives();
                     _cachedResolution = SystemTelemetryClient.GetCurrentResolutionText();
                     _cachedPowerPlan = SystemTelemetryClient.GetActiveWindowsPowerPlanKey();
-                    if (!sim) _biosSettings.TryReadSnapshot(out _cachedBiosSnap);
                 }
-                snap.DiskDrives = _cachedDrives;
-                snap.CurrentResolution = _cachedResolution;
-                snap.ActivePowerPlanKey = _cachedPowerPlan;
+                EnvironmentConflictInfo envSnap;
+                List<DiskDriveInfo> drivesSnap;
+                string resSnap;
+                string planSnap;
+                lock (_stateLock)
+                {
+                    envSnap = _cachedEnv;
+                    drivesSnap = _cachedDrives;
+                    resSnap = _cachedResolution;
+                    planSnap = _cachedPowerPlan;
+                }
+                snap.DiskDrives = drivesSnap;
+                snap.CurrentResolution = resSnap;
+                snap.ActivePowerPlanKey = planSnap;
                 snap.GpuClockLimitMhz = sim ? _simGpuClockLimitMhz : _config.GetActivePreset().GpuClockLimitMhz;
                 snap.ActiveGameProcess = _automation.ActiveGameProcess;
                 snap.EcoQoSThrottledCount = _procOpt.ThrottledCount;
                 snap.CoreKeepAppliedCount = _procOpt.CoreKeepAppliedCount;
                 snap.HttpApiRunning = _localApi.IsRunning;
-                snap.OghBackgroundRunning = _cachedEnv.OghBackgroundRunning;
-                snap.HpoCapRunning = _cachedEnv.HpoCapRunning;
-                snap.WdlLightingEnabled = _cachedEnv.WdlLightingEnabled;
+                snap.OghBackgroundRunning = envSnap.OghBackgroundRunning;
+                snap.HpoCapRunning = envSnap.HpoCapRunning;
+                snap.WdlLightingEnabled = envSnap.WdlLightingEnabled;
 
                 // 真实电池与 NVML（即使在模拟模式也可读取只读电池状态；模拟模式用于仿真散热功耗动态）
                 BatteryTelemetry bt = _sys.ReadBattery();

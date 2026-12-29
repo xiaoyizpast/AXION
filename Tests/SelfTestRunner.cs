@@ -715,6 +715,20 @@ namespace AXION.Tests
         private static void TestGuardLifecycle()
         {
             Assert(ThermalWatchdog.Deadline(true)<ThermalWatchdog.Deadline(false),"除尘守护应更快响应");
+            Assert(ThermalWatchdog.Deadline(false)>=15,"常态守护心跳阈值应具备瞬态抖动容错");
+            string prevBoard = BoardProfileRegistry.Active != null ? BoardProfileRegistry.Active.BoardId : "8F06";
+            try
+            {
+                Assert(ThermalWatchdog.SelectSupportedBoard("8D41") && BoardProfileRegistry.Active.BoardId == "8D41" && BoardProfileRegistry.Active.UseTwoByteThermalMode,
+                    "守护进程必须绑定 8D41 主板档案以保证日志隔离与救援 2 字节 GM1A");
+                Assert(ThermalWatchdog.SelectSupportedBoard("8D3F") && BoardProfileRegistry.Active.BoardId == "8D3F" && BoardProfileRegistry.Active.UseTwoByteThermalMode,
+                    "守护进程必须绑定 8D3F 主板档案");
+                Assert(!ThermalWatchdog.SelectSupportedBoard("FFFF"), "守护进程必须拦截未适配主板");
+            }
+            finally
+            {
+                BoardProfileRegistry.SelectBoard(prevBoard);
+            }
             using(var test=ThermalWatchdog.Start(true))
             {
                 for (int i=0;i<5;i++) { test.Pulse(); System.Threading.Thread.Sleep(90); }

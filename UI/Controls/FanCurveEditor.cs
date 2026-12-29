@@ -236,7 +236,7 @@ namespace AXION.UI.Controls
                     var glow=new Ellipse { Width=22,Height=22,IsHitTestVisible=false,Fill=Accent,Opacity=.2 };
                     Canvas.SetLeft(glow,mark.X-11);Canvas.SetTop(glow,mark.Y-11);
                     _canvas.Children.Add(glow);
-                    if (IsVisible && Motion.Enabled && _dragIndex<0)
+                    if (IsVisible && Motion.CanAnimate(this) && _dragIndex<0)
                         glow.BeginAnimation(OpacityProperty,Motion.Tween(.62,.2,730));
                     var dot=new Ellipse { Width=8,Height=8,IsHitTestVisible=false,Fill=Brushes.White,Stroke=Accent,StrokeThickness=2 };
                     Canvas.SetLeft(dot,mark.X-4);Canvas.SetTop(dot,mark.Y-4);_canvas.Children.Add(dot);

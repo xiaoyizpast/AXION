@@ -81,9 +81,16 @@ namespace AXION.UI.Controls
             }
             else if (sb.Color != barColor)
             {
-                sb.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(barColor, new Duration(TimeSpan.FromMilliseconds(260))));
+                if (Motion.CanAnimate(this))
+                {
+                    ColorAnimation ca = new ColorAnimation(barColor, new Duration(TimeSpan.FromMilliseconds(260))) { FillBehavior = FillBehavior.Stop };
+                    Timeline.SetDesiredFrameRate(ca, 30);
+                    sb.Color = barColor;
+                    sb.BeginAnimation(SolidColorBrush.ColorProperty, ca);
+                }
+                else sb.Color = barColor;
             }
-            ApplyBarWidth(true);
+            ApplyBarWidth(Motion.CanAnimate(this));
         }
 
         private void ApplyBarWidth(bool animate)
@@ -95,10 +102,12 @@ namespace AXION.UI.Controls
             {
                 DoubleAnimation anim = new DoubleAnimation(targetW, new Duration(TimeSpan.FromMilliseconds(260)));
                 anim.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+                Timeline.SetDesiredFrameRate(anim, 30);
                 _fillBar.BeginAnimation(FrameworkElement.WidthProperty, anim);
             }
             else
             {
+                _fillBar.BeginAnimation(FrameworkElement.WidthProperty, null);
                 _fillBar.Width = targetW;
             }
         }
@@ -179,13 +188,31 @@ namespace AXION.UI.Controls
         {
             _bigText.Text = bigLabel;
             double r = Math.Max(0.02, Math.Min(0.995, ratio));
-            DoubleAnimation anim = new DoubleAnimation(r, new Duration(TimeSpan.FromMilliseconds(320)));
-            anim.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
-            BeginAnimation(RingRatioProperty, anim);
+            if (Motion.CanAnimate(this))
+            {
+                DoubleAnimation anim = new DoubleAnimation(r, new Duration(TimeSpan.FromMilliseconds(320)));
+                anim.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+                Timeline.SetDesiredFrameRate(anim, 30);
+                BeginAnimation(RingRatioProperty, anim);
+            }
+            else
+            {
+                BeginAnimation(RingRatioProperty, null);
+                RingRatio = r;
+            }
 
             SolidColorBrush sb = _arcPath.Stroke as SolidColorBrush;
             if (sb != null && !sb.IsFrozen && sb.Color != color)
-                sb.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(color, new Duration(TimeSpan.FromMilliseconds(260))));
+            {
+                if (Motion.CanAnimate(this))
+                {
+                    ColorAnimation ca = new ColorAnimation(color, new Duration(TimeSpan.FromMilliseconds(260))) { FillBehavior = FillBehavior.Stop };
+                    Timeline.SetDesiredFrameRate(ca, 30);
+                    sb.Color = color;
+                    sb.BeginAnimation(SolidColorBrush.ColorProperty, ca);
+                }
+                else sb.Color = color;
+            }
         }
 
         private void RedrawArc(double ratio)

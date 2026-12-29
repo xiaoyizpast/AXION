@@ -15,14 +15,24 @@ namespace AXION.UI.Controls
     {
         public static bool Enabled { get { return SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast; } }
 
+        // 仅当宿主窗口处于可见且前台激活态时才播放高频数据微动效，避免后台被遮挡时在 240Hz 屏上持续空烧 WPF RenderThread CPU
+        public static bool CanAnimate(DependencyObject element)
+        {
+            if (!Enabled || element == null) return false;
+            Window win = Window.GetWindow(element);
+            return win != null && win.IsVisible && win.WindowState != WindowState.Minimized && win.IsActive;
+        }
+
         public static DoubleAnimation Tween(double a, double b, int ms, int delay = 0)
         {
-            return new DoubleAnimation(a, b, TimeSpan.FromMilliseconds(Enabled ? ms : 0))
+            DoubleAnimation anim = new DoubleAnimation(a, b, TimeSpan.FromMilliseconds(Enabled ? ms : 0))
             {
                 BeginTime = TimeSpan.FromMilliseconds(Enabled ? delay : 0),
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
                 FillBehavior = FillBehavior.Stop
             };
+            Timeline.SetDesiredFrameRate(anim, 30);
+            return anim;
         }
 
         public static void Reveal(UIElement item, int delay = 0, double rise = 12)
@@ -184,7 +194,7 @@ namespace AXION.UI.Controls
         {
             if (_stamp == time) return;
             _stamp = time;
-            bool scroll = IsVisible && _data.Length > 0 && Motion.Enabled;
+            bool scroll = IsVisible && _data.Length > 0 && Motion.CanAnimate(this);
             _data = data;
             if (scroll) BeginAnimation(ShiftProperty,Motion.Tween(1,0,420));
             InvalidateVisual();

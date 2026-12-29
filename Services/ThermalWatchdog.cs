@@ -82,7 +82,7 @@ namespace AXION.Services
                         return 11;
                     for (int i=0;i<Count;i++) signals[i]=EventWaitHandle.OpenExisting(Name(id.ToString("N"),i));
                     if (dry) return Watch(parent,signals,true);
-                    if (!HardwareCoordinator.CheckIsAdministrator() || !BoardMatches()) return 12;
+                    if (!HardwareCoordinator.CheckIsAdministrator() || !SelectSupportedBoard()) return 12;
                     // Preserve the hardware ownership lock shared with installed 8F06 Hub builds.
                     using (var owner=new Mutex(false,@"Global\Omen8F06Hub.ThermalOwner"))
                     {
@@ -101,12 +101,17 @@ namespace AXION.Services
             finally { foreach (var signal in signals) if (signal!=null) signal.Dispose(); }
         }
 
-        private static bool BoardMatches()
+        internal static bool SelectSupportedBoard(string boardProductOverride = null)
         {
-            return HardwareCoordinator.IsSupportedBoard(new SystemTelemetryClient().ReadEnvironmentConflicts().BoardProduct);
+            string board = boardProductOverride != null
+                ? boardProductOverride
+                : new SystemTelemetryClient().ReadEnvironmentConflicts().BoardProduct;
+            if (!HardwareCoordinator.IsSupportedBoard(board)) return false;
+            BoardProfileRegistry.SelectBoard(board);
+            return true;
         }
 
-        internal static int Deadline(bool cleaning) { return cleaning ? 5 : 10; }
+        internal static int Deadline(bool cleaning) { return cleaning ? 5 : 15; }
 
         private static int Watch(Process parent,EventWaitHandle[] s,bool dry)
         {
@@ -127,7 +132,7 @@ namespace AXION.Services
             AppLogger.Warn("GUARD","控制会话已中止或心跳超时，已撤销软件控扇");
             if (!held && !cleaning) return 0;
             // Do not issue a fan command until the board has been checked again.
-            if (!BoardMatches()) return 15;
+            if (!SelectSupportedBoard()) return 15;
             using (var client=new HpBiosWmiClient())
             {
                 for (int attempt=0;attempt<3;attempt++)

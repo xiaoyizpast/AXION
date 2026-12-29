@@ -41,6 +41,10 @@ namespace AXION.Hardware
 
     public class SystemTelemetryClient
     {
+        private static readonly object StaticBoardLock = new object();
+        private static bool _staticBoardLoaded;
+        private static string _cachedBoardProduct = "";
+        private static string _cachedBiosVersion = "";
         [StructLayout(LayoutKind.Sequential)]
         private struct FILETIME
         {
@@ -387,28 +391,66 @@ namespace AXION.Hardware
             }
             catch { }
 
+            string boardProduct, biosVersion;
+            ReadStaticBoardAndBios(out boardProduct, out biosVersion);
+            info.BoardProduct = boardProduct;
+            info.BiosVersion = biosVersion;
+
+            return info;
+        }
+
+        private static void ReadStaticBoardAndBios(out string boardProduct, out string biosVersion)
+        {
+            lock (StaticBoardLock)
+            {
+                if (_staticBoardLoaded)
+                {
+                    boardProduct = _cachedBoardProduct;
+                    biosVersion = _cachedBiosVersion;
+                    return;
+                }
+            }
+
+            string foundBoard = "";
+            string foundBios = "";
             try
             {
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT Product FROM Win32_BaseBoard"))
+                EnumerationOptions opts = new EnumerationOptions
+                {
+                    Timeout = TimeSpan.FromSeconds(3),
+                    ReturnImmediately = true,
+                    Rewindable = false
+                };
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher(null, new ObjectQuery("SELECT Product FROM Win32_BaseBoard"), opts))
                 using (ManagementObjectCollection col = s.Get())
                 {
                     foreach (ManagementObject mo in col)
                     {
-                        using (mo) { info.BoardProduct = Convert.ToString(mo["Product"]); break; }
+                        using (mo) { foundBoard = Convert.ToString(mo["Product"]) ?? ""; break; }
                     }
                 }
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS"))
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher(null, new ObjectQuery("SELECT SMBIOSBIOSVersion FROM Win32_BIOS"), opts))
                 using (ManagementObjectCollection col = s.Get())
                 {
                     foreach (ManagementObject mo in col)
                     {
-                        using (mo) { info.BiosVersion = Convert.ToString(mo["SMBIOSBIOSVersion"]); break; }
+                        using (mo) { foundBios = Convert.ToString(mo["SMBIOSBIOSVersion"]) ?? ""; break; }
                     }
                 }
             }
             catch { }
 
-            return info;
+            lock (StaticBoardLock)
+            {
+                if (!string.IsNullOrWhiteSpace(foundBoard) || !string.IsNullOrWhiteSpace(foundBios))
+                {
+                    _cachedBoardProduct = foundBoard;
+                    _cachedBiosVersion = foundBios;
+                    _staticBoardLoaded = true;
+                }
+                boardProduct = _cachedBoardProduct;
+                biosVersion = _cachedBiosVersion;
+            }
         }
 
         public static List<CcdInfo> QueryDualCcdTopology()

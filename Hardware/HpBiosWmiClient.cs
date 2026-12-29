@@ -62,8 +62,15 @@ namespace AXION.Hardware
                 {
                     DisposeInternal();
                     _scope = new ManagementScope(@"root\wmi");
+                    _scope.Options.Timeout = TimeSpan.FromSeconds(4);
                     _scope.Connect();
-                    using (ManagementObjectSearcher s = new ManagementObjectSearcher(_scope, new ObjectQuery("SELECT * FROM hpqBIntM")))
+                    EnumerationOptions opts = new EnumerationOptions
+                    {
+                        Timeout = TimeSpan.FromSeconds(4),
+                        ReturnImmediately = true,
+                        Rewindable = false
+                    };
+                    using (ManagementObjectSearcher s = new ManagementObjectSearcher(_scope, new ObjectQuery("SELECT * FROM hpqBIntM"), opts))
                     using (ManagementObjectCollection col = s.Get())
                     {
                         foreach (ManagementObject mo in col)
@@ -145,7 +152,8 @@ namespace AXION.Hardware
                         using (ManagementBaseObject inParams = _instance.GetMethodParameters(methodName))
                         {
                             inParams["InData"] = inData;
-                            using (ManagementBaseObject outParams = _instance.InvokeMethod(methodName, inParams, null))
+                            InvokeMethodOptions invokeOpts = new InvokeMethodOptions(null, TimeSpan.FromSeconds(4));
+                            using (ManagementBaseObject outParams = _instance.InvokeMethod(methodName, inParams, invokeOpts))
                             using (ManagementBaseObject outData = outParams["OutData"] as ManagementBaseObject)
                             {
                                 rc = Convert.ToUInt32(outData["rwReturnCode"]);

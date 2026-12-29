@@ -543,11 +543,13 @@ namespace AXION.UI.Pages
             if(!string.IsNullOrEmpty(s.LastErrorSummary)) alert+= "  "+s.LastErrorSummary;
             if(s.CpuTempC<=0) alert+="  CPU 温度暂不可用。";
             if(s.IrReductionW>0)alert+=string.Format("  机身温控正在限制功耗，PL1 目标为 {0} W。",Math.Max(15,_coord.Config.GetActivePreset().CpuPl1W-s.IrReductionW));
-            _alert.Visibility=alert.Length==0?Visibility.Collapsed:Visibility.Visible;
+            Visibility nextAlertVis = alert.Length==0?Visibility.Collapsed:Visibility.Visible;
+            bool alertVisChanged = _alert.Visibility != nextAlertVis;
+            _alert.Visibility=nextAlertVis;
             _stopOgh.Visibility=hasOghConflict ? Visibility.Visible:Visibility.Collapsed;
             _notice.Text=alert.Trim();
             _notice.Foreground=s.ThermalOverrideActive?G.Red:UiFactory.AccentAmber;
-            FitHeight();
+            if (alertVisChanged) FitHeight();
             _cpu.Update(s,history.GetCpuTempSeries());_gpu.Update(s,history.GetGpuTempSeries());
             _memory.Update(s.RamUsedGb,s.RamTotalGb,true);
             double used=0,total=0;
@@ -681,7 +683,8 @@ namespace AXION.UI.Pages
                 double target=total<=0?0:Math.Max(0,Math.Min(1,used/total));
                 double prev=_scale.ScaleX;
                 _scale.ScaleX=target;
-                if(IsVisible && Math.Abs(target-prev)>.001)_scale.BeginAnimation(ScaleTransform.ScaleXProperty,Motion.Tween(prev,target,520));
+                if(IsVisible && Math.Abs(target-prev)>.001 && Motion.CanAnimate(this))
+                    _scale.BeginAnimation(ScaleTransform.ScaleXProperty,Motion.Tween(prev,target,520));
             }
         }
         class Chip : Grid
@@ -739,7 +742,7 @@ namespace AXION.UI.Pages
                 if (_gpu) _model.Text=s.GpuAvailable?HardwareConstants.FormatShortGpuName(s.GpuName):"核显 / 独显休眠";
                 int temp=_gpu?s.GpuTempC:s.CpuTempC;
                 string text=shown && temp>0 ? temp.ToString() : "—";
-                if (_temperature.Text!=text && IsVisible && Motion.Enabled)
+                if (_temperature.Text!=text && IsVisible && Motion.CanAnimate(this))
                 {
                     var move=new TranslateTransform();
                     _temperature.RenderTransform=move;
