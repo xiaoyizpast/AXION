@@ -374,6 +374,11 @@ namespace AXION.UI.Pages
             ThreadPool.QueueUserWorkItem(delegate
             {
                 UpdateDownloadResult dl = UpdateService.DownloadAndVerify(info, isInstalled);
+                // 校验通过后立即转存到仅管理员可写的目录，避免 %TEMP% 中的文件在启动前被替换
+                string stageError = null;
+                string launchPath = null;
+                if (dl.Success && dl.IsInstaller && isInstalled)
+                    launchPath = UpdateService.StageVerifiedInstaller(dl.FilePath, dl.VerifiedSha256, out stageError);
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     _updateBusy = false;
@@ -390,10 +395,26 @@ namespace AXION.UI.Pages
                     _updateState.Foreground = UiFactory.AccentEmerald;
                     if (dl.IsInstaller && isInstalled)
                     {
+                        if (string.IsNullOrEmpty(launchPath))
+                        {
+                            _updateState.Text = "安装已中止";
+                            _updateState.Foreground = UiFactory.AccentAmber;
+                            if (_toast != null) _toast(stageError ?? "无法将安装包转存到受保护目录，已中止安装", AlertSeverity.Danger);
+                            return;
+                        }
                         try
                         {
+                            // 启动前对“实际将被执行的那个文件”再复校一次 SHA-256，闭合校验到执行之间的窗口
+                            string recheck = UpdateService.ComputeSha256(launchPath);
+                            if (!string.Equals(recheck, dl.VerifiedSha256, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _updateState.Text = "安装已中止";
+                                _updateState.Foreground = UiFactory.AccentAmber;
+                                if (_toast != null) _toast("启动前 SHA-256 复校不匹配，已中止安装", AlertSeverity.Danger);
+                                return;
+                            }
                             // 通过 cmd 延迟 2 秒再启动安装器，确保旧进程先完成安全退出并交还风扇给 BIOS。
-                            string cmdArgs = string.Format("/c ping -n 3 127.0.0.1 >nul & start \"\" \"{0}\"", dl.FilePath);
+                            string cmdArgs = string.Format("/c ping -n 3 127.0.0.1 >nul & start \"\" \"{0}\"", launchPath);
                             Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), cmdArgs)
                             {
                                 UseShellExecute = false,

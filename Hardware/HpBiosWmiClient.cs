@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Management;
 using System.Threading;
 using AXION.Models;
@@ -49,6 +50,39 @@ namespace AXION.Hardware
         internal Func<bool> SessionRevoked;
         private byte[] _cachedColorTable128;
         private string _lastInitError = "";
+
+        // ─── 内置自检专用测试替身（生产路径恒为关闭） ─────────────────────
+        // 打开后所有 WMI 写入方法都会被拦截并记录，绝不会触达真实硬件。
+        // 自检必须在 finally 中调用 ResetTestDouble() 复位。
+        internal static bool TestDoubleEnabled;
+        internal static readonly List<string> TestDoubleCalls = new List<string>();
+        internal static Func<string, HardwareOpResult> TestDoubleResponder;
+
+        internal static void ResetTestDouble()
+        {
+            TestDoubleEnabled = false;
+            TestDoubleResponder = null;
+            lock (TestDoubleCalls) TestDoubleCalls.Clear();
+        }
+
+        internal static bool TestDoubleCalled(string prefix)
+        {
+            lock (TestDoubleCalls)
+            {
+                for (int i = 0; i < TestDoubleCalls.Count; i++)
+                    if (TestDoubleCalls[i].StartsWith(prefix, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        private static bool TryTestDouble(string call, out HardwareOpResult result)
+        {
+            result = null;
+            if (!TestDoubleEnabled) return false;
+            lock (TestDoubleCalls) TestDoubleCalls.Add(call);
+            result = TestDoubleResponder != null ? TestDoubleResponder(call) : HardwareOpResult.Ok("[替身] " + call, true);
+            return true;
+        }
 
         public ChannelCircuitBreaker Breaker { get { return _breaker; } }
         public bool IsAvailable { get { lock (_lock) { return _available; } } }
@@ -317,8 +351,25 @@ namespace AXION.Hardware
             return (byte)mode;
         }
 
+        private static HardwareOpResult FallbackToBalancedResult()
+        {
+            HardwareOpResult r = HardwareOpResult.Ok("已回退 L2 平衡模式并恢复 BIOS 自动控扇");
+            r.ThermalModeFellBack = true;
+            r.AppliedThermalModeByte = (byte)ThermalMode.Balanced_L2;
+            return r;
+        }
+
+        private static HardwareOpResult AppliedModeResult(string message, byte appliedModeByte)
+        {
+            HardwareOpResult r = HardwareOpResult.Ok(message);
+            r.AppliedThermalModeByte = appliedModeByte;
+            return r;
+        }
+
         public HardwareOpResult SetThermalMode(ThermalMode mode, bool famcAuto)
         {
+            HardwareOpResult td;
+            if (TryTestDouble("GM1A", out td)) return td;
             byte modeByte = ResolveWireThermalModeByte(mode);
             if (!SafetyGuard.ValidateThermalMode(modeByte))
                 return HardwareOpResult.Fail("非法热策略模式字节", string.Format("0x{0:X2}", modeByte));
@@ -337,7 +388,7 @@ namespace AXION.Hardware
                     if (InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, (byte)ThermalMode.Balanced_L2 }, 0, out outB, out rc, out errFb))
                     {
                         AppLogger.Audit("WMI", "GM1A 2字节原档位被固件拒绝，已自动回退 L2 平衡 (0x30)");
-                        return HardwareOpResult.Ok("已回退 L2 平衡模式并恢复 BIOS 自动控扇");
+                        return FallbackToBalancedResult();
                     }
                 }
                 if (!ok)
@@ -346,7 +397,7 @@ namespace AXION.Hardware
                     return HardwareOpResult.Fail("切换性能模式 (GM1A) 失败" + detail2, err);
                 }
                 AppLogger.Audit("WMI", string.Format("GM1A 2字节已设置模式 {0} (wire=0x{1:X2})", HardwareConstants.GetThermalModeDisplayName(mode), modeByte));
-                return HardwareOpResult.Ok(string.Format("已切换模式 {0}", HardwareConstants.GetThermalModeDisplayName(mode)));
+                return AppliedModeResult(string.Format("已切换模式 {0}", HardwareConstants.GetThermalModeDisplayName(mode)), modeByte);
             }
 
             ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x1A, new byte[] { 0xFF, modeByte, famcByte }, 0, out outB, out rc, out err);
@@ -368,7 +419,7 @@ namespace AXION.Hardware
                     {
                         ok = true;
                         AppLogger.Audit("WMI", "GM1A 原档位被固件拒绝，已自动回退 L2 平衡 (0x30) 恢复 BIOS 自动控扇");
-                        return HardwareOpResult.Ok("已回退 L2 平衡模式并恢复 BIOS 自动控扇");
+                        return FallbackToBalancedResult();
                     }
                 }
             }
@@ -378,11 +429,13 @@ namespace AXION.Hardware
                 return HardwareOpResult.Fail("切换性能模式 (GM1A) 失败" + detail, err);
             }
             AppLogger.Audit("WMI", string.Format("GM1A 已设置模式 {0} (wire=0x{1:X2}), FAMC={2}", HardwareConstants.GetThermalModeDisplayName(mode), modeByte, famcByte));
-            return HardwareOpResult.Ok(string.Format("已切换模式 {0}", HardwareConstants.GetThermalModeDisplayName(mode)));
+            return AppliedModeResult(string.Format("已切换模式 {0}", HardwareConstants.GetThermalModeDisplayName(mode)), modeByte);
         }
 
         public HardwareOpResult SetGpuPowerPolicy(bool ctgp, bool ppab, byte dState, byte gpst)
         {
+            HardwareOpResult td;
+            if (TryTestDouble("GM22", out td)) return td;
             BoardProfile bp = BoardProfileRegistry.Active;
             byte safeDState = (dState == 0 && bp != null && bp.IsIntel) ? (byte)1 : (byte)(dState & 0x0F);
             byte[] payload = new byte[] { (byte)(ctgp ? 1 : 0), (byte)(ppab ? 1 : 0), safeDState, gpst };
@@ -395,6 +448,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult SetPowerLimits(int pl1W, int pl2W, int tppW, bool applyTpp)
         {
+            HardwareOpResult td;
+            if (TryTestDouble("GM29", out td)) return td;
             int sPl1, sPl2, sTpp;
             string warn;
             if (!SafetyGuard.ValidatePowerLimits(pl1W, pl2W, tppW, out sPl1, out sPl2, out sTpp, out warn))
@@ -428,6 +483,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult SetFanSpeed100Rpm(int cpu100, int gpu100)
         {
+            HardwareOpResult td;
+            if (TryTestDouble("GM2E", out td)) return td;
             byte safeCpu, safeGpu;
             string warn;
             SafetyGuard.ValidateFanTarget(cpu100, gpu100, out safeCpu, out safeGpu, out warn);
@@ -444,6 +501,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult SetMaxFanOrKeepalive(bool maxOn)
         {
+            HardwareOpResult td;
+            if (TryTestDouble("GM27", out td)) return td;
             byte[] outB; uint rc; string err;
             bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x27, new byte[] { (byte)(maxOn ? 1 : 0) }, 0, out outB, out rc, out err);
             if (!ok) return HardwareOpResult.Fail("设置最大风速/保活 (GM27) 失败", err);
@@ -452,6 +511,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult StartCleanCreekReverse()
         {
+            HardwareOpResult td;
+            if (TryTestDouble("CleanCreekStart", out td)) return td;
             byte cpuVal = (byte)(HardwareConstants.CleanCreekCpuSpeed + 128); // 165
             byte gpuVal = (byte)(HardwareConstants.CleanCreekGpuSpeed + 128); // 167
             byte[] outB; uint rc; string err;
@@ -463,6 +524,8 @@ namespace AXION.Hardware
 
         public HardwareOpResult StopCleanCreekReverse()
         {
+            HardwareOpResult td;
+            if (TryTestDouble("CleanCreekStop", out td)) return td;
             byte[] outB; uint rc; string err;
             bool stopped = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x2E, new byte[] { HardwareConstants.CleanCreekStopByte, HardwareConstants.CleanCreekStopByte }, 0, out outB, out rc, out err);
             Thread.Sleep(150);

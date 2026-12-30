@@ -18,8 +18,15 @@ namespace AXION.Services
         private bool _active;
         private DateTime _endUtc;
         private bool _simulated;
+        private int _stopFailures;
 
         public bool IsActive { get { lock (_lock) { return _active; } } }
+
+        /// <summary>
+        /// 连续停止失败次数。除尘期间温控回路整体早退，停止命令若一直失败会让超温保护被无限期绕过，
+        /// 因此必须把该计数暴露给上层，以便有界化冻结窗口并最终交给守护进程救援。
+        /// </summary>
+        public int StopFailures { get { lock (_lock) { return _stopFailures; } } }
 
         public int RemainingSeconds
         {
@@ -51,6 +58,7 @@ namespace AXION.Services
             {
                 if (_active) return HardwareOpResult.Fail("除尘已在进行中");
                 _simulated = simulated;
+                _stopFailures = 0;
                 if (simulated)
                 {
                     _active = true;
@@ -126,8 +134,17 @@ namespace AXION.Services
                     return HardwareOpResult.Ok("[模拟] 已停止除尘并恢复自动控扇", true);
                 }
                 HardwareOpResult result = _wmi.StopCleanCreekReverse();
-                if (result.Success) _active = false;
-                else _endUtc = DateTime.UtcNow; // Next check retries the stop, never another start.
+                if (result.Success)
+                {
+                    _active = false;
+                    _stopFailures = 0;
+                }
+                else
+                {
+                    // 停止失败计数：连续失败意味着温控回路会一直早退，必须让上层有界化并最终救援。
+                    _stopFailures++;
+                    _endUtc = DateTime.UtcNow; // Next check retries the stop, never another start.
+                }
                 return result;
             }
         }

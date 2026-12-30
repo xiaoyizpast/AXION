@@ -53,6 +53,8 @@ namespace AXION.Tests
             RunTest(results, "26. AXION 配置迁移、机型隔离与授权重置", TestAxionImport);
             RunTest(results, "27. 软件内更新版本比较、域名白名单与校验解析", TestUpdateService);
             RunTest(results, "28. 多主板架构 (8F06/8D41)、Intel 只读 MSR 解码与分机型更新路由", TestMultiBoardAndPerModelUpdates);
+            RunTest(results, "29. 固件回退 L2 时必须中止且不得下发功耗墙/GPU 策略", TestThermalFallbackBlocksPowerWrites);
+            RunTest(results, "30. 除尘停止连续失败必须计数并中止会话，不得冻结温控回路", TestCleanCreekStopFailureAbortsSession);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
@@ -203,6 +205,112 @@ namespace AXION.Tests
             Assert(cb.AllowAttempt(out reason) && cb.GetHealth(false, true) == ChannelHealth.Healthy, "Reset 后应恢复 Healthy");
         }
 
+        // P0-1 回归守卫：固件拒绝目标档位并回退 L2 时，协调器必须中止，且不得下发 GM22/GM29。
+        // 全程打开 WMI 测试替身，所有写入都被拦截，不会触达真实硬件。
+        private static void TestThermalFallbackBlocksPowerWrites()
+        {
+            HpBiosWmiClient.ResetTestDouble();
+            try
+            {
+                HpBiosWmiClient.TestDoubleEnabled = true;
+                AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true, true))
+                {
+                    coord.Initialize();
+
+                    HpBiosWmiClient.TestDoubleResponder = delegate(string call)
+                    {
+                        if (call.StartsWith("GM1A", StringComparison.Ordinal))
+                        {
+                            HardwareOpResult fb = HardwareOpResult.Ok("已回退 L2 平衡模式并恢复 BIOS 自动控扇");
+                            fb.ThermalModeFellBack = true;
+                            fb.AppliedThermalModeByte = (byte)ThermalMode.Balanced_L2;
+                            return fb;
+                        }
+                        return HardwareOpResult.Ok("[替身] " + call, true);
+                    };
+
+                    HardwareOpResult fail;
+                    bool committed = coord.RehearseThermalModeWrite(ThermalMode.Unleashed_L8, false, out fail);
+                    Assert(!committed && fail != null && !fail.Success, "固件回退 L2 时必须中止，不得继续下发");
+                    Assert(coord.ThermalFallbackLatched, "回退后必须锁存，禁止后续单独下发高功耗墙");
+                    Assert(HpBiosWmiClient.TestDoubleCalled("GM1A"), "必须真实发起档位写入");
+                    Assert(!HpBiosWmiClient.TestDoubleCalled("GM29") && !HpBiosWmiClient.TestDoubleCalled("GM22"),
+                        "回退后不得下发功耗墙与 GPU 策略");
+                    Assert(!coord.ApplyPowerLimitsOnly(105, 105, 102).Success, "回退锁存期间必须拒绝单独下发功耗墙");
+
+                    // 档位写入成功后锁存必须解除
+                    HpBiosWmiClient.TestDoubleResponder = delegate(string call) { return HardwareOpResult.Ok("[替身] " + call, true); };
+                    HardwareOpResult ok;
+                    bool committed2 = coord.RehearseThermalModeWrite(ThermalMode.Unleashed_L8, false, out ok);
+                    Assert(committed2 && !coord.ThermalFallbackLatched, "档位写入成功后必须解除回退锁存");
+                }
+            }
+            finally { HpBiosWmiClient.ResetTestDouble(); }
+        }
+
+        // P0-3 回归守卫：除尘停止命令连续失败时必须计数，且协调器必须中止会话，
+        // 不能让温控回路因为“除尘中”早退而永久停摆、绕过超温保护。
+        private static void TestCleanCreekStopFailureAbortsSession()
+        {
+            TelemetrySnapshot snap = new TelemetrySnapshot
+            {
+                PowerOnline = true, CpuTempC = 50, GpuAvailable = true, GpuTempC = 45, IrTempC = 34, Timestamp = DateTime.Now
+            };
+
+            // 1) 控制器契约：停止失败必须计数，且不得谎报已停止
+            HpBiosWmiClient.ResetTestDouble();
+            try
+            {
+                HpBiosWmiClient.TestDoubleEnabled = true;
+                HpBiosWmiClient.TestDoubleResponder = delegate(string call)
+                {
+                    if (call.StartsWith("CleanCreekStop", StringComparison.Ordinal)) return HardwareOpResult.Fail("[替身] 停止失败");
+                    return HardwareOpResult.Ok("[替身] " + call, true);
+                };
+
+                CleanCreekController ctrl = new CleanCreekController(new HpBiosWmiClient());
+                Assert(ctrl.Start(snap, false).Success && ctrl.IsActive, "替身模式下除尘应能启动");
+                for (int i = 1; i <= 3; i++)
+                {
+                    Assert(!ctrl.Stop().Success, "替身返回失败时 Stop 必须报告失败");
+                    Assert(ctrl.IsActive, "停止失败时不得谎报已停止");
+                    Assert(ctrl.StopFailures == i, "停止失败计数应递增到 " + i);
+                }
+                HpBiosWmiClient.TestDoubleResponder = delegate(string call) { return HardwareOpResult.Ok("[替身] " + call, true); };
+                Assert(ctrl.Stop().Success && !ctrl.IsActive && ctrl.StopFailures == 0, "停止成功后必须清零失败计数");
+            }
+            finally { HpBiosWmiClient.ResetTestDouble(); }
+
+            // 2) 协调器：连续停止失败后温控回路不得继续停摆，必须中止会话交由守护进程救援
+            HpBiosWmiClient.ResetTestDouble();
+            try
+            {
+                HpBiosWmiClient.TestDoubleEnabled = true;
+                HpBiosWmiClient.TestDoubleResponder = delegate(string call)
+                {
+                    if (call.StartsWith("CleanCreekStop", StringComparison.Ordinal)) return HardwareOpResult.Fail("[替身] 停止失败");
+                    return HardwareOpResult.Ok("[替身] " + call, true);
+                };
+
+                AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true, false))
+                {
+                    coord.Initialize();
+                    string aborted = null;
+                    coord.SessionAborted += delegate(string reason) { aborted = reason; };
+
+                    Assert(coord.CleanCreek.Start(snap, false).Success, "替身模式下除尘应能启动");
+                    Assert(!coord.CleanCreek.Stop().Success, "首次停止应失败");
+
+                    for (int i = 0; i < 60 && aborted == null; i++) System.Threading.Thread.Sleep(200);
+                    Assert(aborted != null && aborted.Contains("除尘停止连续失败"),
+                        "连续停止失败后必须中止会话并请求固件恢复，不能让温控回路永久停摆");
+                }
+            }
+            finally { HpBiosWmiClient.ResetTestDouble(); }
+        }
+
         private static void TestFanCurveAndEmergency()
         {
             FanCurveEngine eng = new FanCurveEngine();
@@ -224,6 +332,22 @@ namespace AXION.Tests
             // 降至 85°C 解除保护
             FanEvaluationResult rCool = eng.Evaluate(FanControlMode.ManualFixed, 85, 60, 40, true, cfg, 20, 20);
             Assert(!rCool.ThermalOverrideActive, "降温至 <=88°C 应自动解除高温熔断");
+
+            // 熔断只能抬高目标，绝不能把它压低（P0-2 回归守卫）。
+            // 8F06 应急值为 CPU 50 / GPU 52，而安全上限 54，因此“目标高于应急值”必须原样保留。
+            int hi = HardwareConstants.FanMaxSafe100Rpm;
+            FanCurveEngine engHigh = new FanCurveEngine();
+            FanEvaluationResult rHigh = engHigh.Evaluate(FanControlMode.ManualFixed, 96, 60, 40, true, cfg, hi, hi);
+            Assert(rHigh.ThermalOverrideActive && rHigh.TargetCpu100Rpm >= hi && rHigh.TargetGpu100Rpm >= hi,
+                "熔断期间不得把高于应急值的手动目标压低");
+
+            FanCurveEngine engCurve = new FanCurveEngine();
+            AppConfig cfgHi = new AppConfig();
+            cfgHi.CustomCpuFanCurve = new List<FanCurvePoint> { new FanCurvePoint(30, 20), new FanCurvePoint(96, hi) };
+            cfgHi.CustomGpuFanCurve = new List<FanCurvePoint> { new FanCurvePoint(30, 20), new FanCurvePoint(96, hi) };
+            FanEvaluationResult rCurve = engCurve.Evaluate(FanControlMode.CustomCurve, 96, 60, 40, true, cfgHi, 0, 0);
+            Assert(rCurve.ThermalOverrideActive && rCurve.TargetCpu100Rpm >= hi,
+                "熔断期间不得把高于应急值的自定义曲线目标压低");
         }
 
         private static void TestDojoLightingGoldenTable()
