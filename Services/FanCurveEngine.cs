@@ -78,17 +78,26 @@ namespace AXION.Services
                 if (hotNow) _thermalOverrideActive = true;
                 else if (cooledNow) _thermalOverrideActive = false;
 
-                if (_thermalOverrideActive)
+                // 应急转速只作为“下限”使用：熔断期间绝不能把曲线/手动目标压低（最热瞬间降速属于 P0 缺陷）。
+                BoardProfile bpEmergency = BoardProfileRegistry.Active;
+                int emergencyCpu100 = (bpEmergency != null && bpEmergency.FanEmergencyCpu100Rpm > 0)
+                    ? bpEmergency.FanEmergencyCpu100Rpm : HardwareConstants.FanEmergencyCpu100Rpm;
+                int emergencyGpu100 = (bpEmergency != null && bpEmergency.FanEmergencyGpu100Rpm > 0)
+                    ? bpEmergency.FanEmergencyGpu100Rpm : HardwareConstants.FanEmergencyGpu100Rpm;
+
+                // 仅在 BIOS 自动模式或温度读数失效时由应急转速完全接管；
+                // 手动/官方曲线/自定义曲线继续按原逻辑求值，再由 ApplyThermalFloor 抬到不低于应急值。
+                bool needsFullTakeover = mode == FanControlMode.AutoBios || rawCpuTemp <= 0 || (gpuAvailable && rawGpuTemp <= 0);
+                if (_thermalOverrideActive && needsFullTakeover)
                 {
-                    BoardProfile bp = BoardProfileRegistry.Active;
                     res.ThermalOverrideActive = true;
                     res.ShouldUseBiosAuto = false;
-                    res.TargetCpu100Rpm = bp != null ? bp.FanEmergencyCpu100Rpm : HardwareConstants.FanEmergencyCpu100Rpm;
-                    res.TargetGpu100Rpm = bp != null ? bp.FanEmergencyGpu100Rpm : HardwareConstants.FanEmergencyGpu100Rpm;
+                    res.TargetCpu100Rpm = emergencyCpu100;
+                    res.TargetGpu100Rpm = emergencyGpu100;
                     res.FilteredCpuTemp = rawCpuTemp;
                     res.FilteredGpuTemp = rawGpuTemp;
-                    _lastAppliedCpu100 = res.TargetCpu100Rpm;
-                    _lastAppliedGpu100 = res.TargetGpu100Rpm;
+                    _lastAppliedCpu100 = emergencyCpu100;
+                    _lastAppliedGpu100 = emergencyGpu100;
                     return res;
                 }
 
@@ -113,6 +122,7 @@ namespace AXION.Services
                     res.FilteredGpuTemp = rawGpuTemp;
                     _lastAppliedCpu100 = res.TargetCpu100Rpm;
                     _lastAppliedGpu100 = res.TargetGpu100Rpm;
+                    ApplyThermalFloor(res, emergencyCpu100, emergencyGpu100);
                     return res;
                 }
 
@@ -155,6 +165,7 @@ namespace AXION.Services
                     res.FilteredGpuTemp = Math.Round(_emaGpu, 1);
                     _lastAppliedCpu100 = res.TargetCpu100Rpm;
                     _lastAppliedGpu100 = res.TargetGpu100Rpm;
+                    ApplyThermalFloor(res, emergencyCpu100, emergencyGpu100);
                     return res;
                 }
 
@@ -195,8 +206,24 @@ namespace AXION.Services
                 res.FilteredGpuTemp = Math.Round(_emaGpu, 1);
                 _lastAppliedCpu100 = res.TargetCpu100Rpm;
                 _lastAppliedGpu100 = res.TargetGpu100Rpm;
+                ApplyThermalFloor(res, emergencyCpu100, emergencyGpu100);
                 return res;
             }
+        }
+
+        /// <summary>
+        /// 熔断期间把目标转速抬到不低于应急值（只升不降）。
+        /// 调用方必须已持有 _lock；非熔断期间不做任何改动。
+        /// </summary>
+        private void ApplyThermalFloor(FanEvaluationResult res, int emergencyCpu100, int emergencyGpu100)
+        {
+            if (res == null || !_thermalOverrideActive) return;
+            res.ThermalOverrideActive = true;
+            res.ShouldUseBiosAuto = false;
+            if (res.TargetCpu100Rpm < emergencyCpu100) res.TargetCpu100Rpm = emergencyCpu100;
+            if (res.TargetGpu100Rpm < emergencyGpu100) res.TargetGpu100Rpm = emergencyGpu100;
+            _lastAppliedCpu100 = res.TargetCpu100Rpm;
+            _lastAppliedGpu100 = res.TargetGpu100Rpm;
         }
 
         private void UpdateEma(double rawCpu, double rawGpu, double alphaUp, double alphaDown)

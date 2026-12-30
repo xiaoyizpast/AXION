@@ -11,6 +11,10 @@ namespace AXION.Hardware
         public bool WasSimulated { get; set; }
         public string UserMessage { get; set; }
         public string RawErrorContext { get; set; }
+        /// <summary>固件拒绝目标档位并已回退到 L2 平衡；此时调用方不得按目标档位下发功耗策略。</summary>
+        public bool ThermalModeFellBack { get; set; }
+        /// <summary>本次操作实际生效的热策略档位字节（wire byte）；0 表示未涉及档位写入。</summary>
+        public byte AppliedThermalModeByte { get; set; }
 
         public static HardwareOpResult Ok(string msg, bool simulated = false)
         {

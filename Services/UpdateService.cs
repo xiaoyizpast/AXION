@@ -479,8 +479,13 @@ namespace AXION.Services
 
                 string tempDir = Path.Combine(Path.GetTempPath(), "AXION-Update");
                 Directory.CreateDirectory(tempDir);
+                if (IsReparsePoint(tempDir))
+                    return new UpdateDownloadResult { ErrorMessage = "临时下载目录是重解析点，已中止下载" };
                 string destPath = Path.Combine(tempDir, safeName);
                 string partPath = destPath + ".part";
+                // 预置的符号链接/接合点会让 File.Create 写到攻击者指定的位置，必须先拒绝
+                if (IsReparsePoint(partPath) || IsReparsePoint(destPath))
+                    return new UpdateDownloadResult { ErrorMessage = "下载目标路径是重解析点，已中止下载" };
                 if (File.Exists(partPath)) File.Delete(partPath);
 
                 DownloadFile(url, partPath, 60000, info.CurrentVersion);
@@ -507,7 +512,7 @@ namespace AXION.Services
             }
         }
 
-        private static string ComputeSha256(string path)
+        public static string ComputeSha256(string path)
         {
             using (FileStream fs = File.OpenRead(path))
             using (SHA256 sha = SHA256.Create())
@@ -516,6 +521,106 @@ namespace AXION.Services
                 StringBuilder sb = new StringBuilder(hash.Length * 2);
                 for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
                 return sb.ToString();
+            }
+        }
+
+        private static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path)) return false;
+                FileAttributes attr = File.GetAttributes(path);
+                return (attr & FileAttributes.ReparsePoint) != 0;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 把已通过 SHA-256 校验的安装包转存到仅管理员可写的安装目录。
+        /// 目的：消除“校验通过后、真正启动前”这段窗口内，用户可写的 %TEMP% 文件被替换成
+        /// 任意程序、随后被以管理员权限执行的提权路径。
+        /// 返回受保护副本的完整路径；失败时返回 null 并通过 error 给出原因。
+        /// </summary>
+        public static string StageVerifiedInstaller(string verifiedPath, string expectedSha256, out string error)
+        {
+            error = null;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(verifiedPath) || !File.Exists(verifiedPath))
+                {
+                    error = "待安装文件不存在，已中止安装";
+                    return null;
+                }
+                if (string.IsNullOrWhiteSpace(expectedSha256))
+                {
+                    error = "缺少 SHA-256 校验值，拒绝转存安装包";
+                    return null;
+                }
+
+                string installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AXION");
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (!string.Equals(Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar),
+                        Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "当前不是安装版（未部署到 Program Files），无法使用受保护目录暂存安装包";
+                    return null;
+                }
+                if (IsReparsePoint(installDir))
+                {
+                    error = "安装目录是重解析点，拒绝使用";
+                    return null;
+                }
+
+                string stageDir = Path.Combine(installDir, "update");
+                if (IsReparsePoint(stageDir))
+                {
+                    error = "更新暂存目录是重解析点，拒绝使用";
+                    return null;
+                }
+                Directory.CreateDirectory(stageDir);
+                if (IsReparsePoint(stageDir))
+                {
+                    error = "更新暂存目录是重解析点，拒绝使用";
+                    return null;
+                }
+
+                string safeName = Path.GetFileName(verifiedPath);
+                if (string.IsNullOrWhiteSpace(safeName))
+                {
+                    error = "安装包文件名异常，已中止安装";
+                    return null;
+                }
+
+                string stagedPath = Path.Combine(stageDir, safeName);
+                string tmpPath = stagedPath + ".part";
+                if (IsReparsePoint(stagedPath) || IsReparsePoint(tmpPath))
+                {
+                    error = "暂存目标路径是重解析点，拒绝使用";
+                    return null;
+                }
+                if (File.Exists(tmpPath)) File.Delete(tmpPath);
+                if (File.Exists(stagedPath)) File.Delete(stagedPath);
+                File.Copy(verifiedPath, tmpPath, true);
+
+                string stagedHash = ComputeSha256(tmpPath);
+                if (!string.Equals(stagedHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(tmpPath); } catch { }
+                    error = "转存后 SHA-256 复校不匹配，已中止安装";
+                    return null;
+                }
+                File.Move(tmpPath, stagedPath);
+
+                // 受保护副本已就绪，删除用户可写目录中的原临时副本以缩小暴露面（失败不影响安装）
+                try { File.Delete(verifiedPath); } catch { }
+
+                AppLogger.Audit("UPDATE", string.Format("安装包已转存至受保护目录 {0} (sha256={1})", stagedPath, stagedHash));
+                return stagedPath;
+            }
+            catch (Exception ex)
+            {
+                error = "转存安装包失败：" + ex.Message;
+                return null;
             }
         }
 

@@ -30,9 +30,12 @@ namespace AXION.Services
         private bool _liveReady;
         private bool _guardFailed;
         private int _failedFanCycles;
+        // 固件拒绝目标档位并回退 L2 平衡后置位；置位期间禁止单独下发高功耗墙，直到档位写入成功。
+        private bool _thermalFallbackLatched;
         private int _healthyCycles;
         public event Action<string> SessionAborted;
         public bool GuardHealthy { get { return !_guardFailed && _guard != null && _guard.Healthy; } }
+        internal bool ThermalFallbackLatched { get { return _thermalFallbackLatched; } }
         public string GuardStatus
         {
             get
@@ -405,6 +408,20 @@ namespace AXION.Services
                 bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios) && !_fanEngine.Protected;
                 ThermalMode wireTm = famcAuto ? tm : ResolveFanControlThermalMode(p);
                 HardwareOpResult rMode = _wmi.SetThermalMode(wireTm, famcAuto);
+                if (!rMode.Success || rMode.ThermalModeFellBack)
+                {
+                    // 档位未按预设生效（失败或已回退 L2）：不得按预设下发高功耗墙与 GPU 策略
+                    _thermalFallbackLatched = rMode.ThermalModeFellBack;
+                    if (rMode.ThermalModeFellBack && rMode.AppliedThermalModeByte != 0) _lastAppliedHpcmByte = rMode.AppliedThermalModeByte;
+                    _lastFamcAuto = true;
+                    _lastModeWriteUtc = DateTime.MinValue;
+                    _lastSentFanCpu100 = -1;
+                    _lastSentFanGpu100 = -1;
+                    _forceWmiRefresh = true;
+                    AppLogger.Warn("CORE", "启动同步：档位未按预设生效，已跳过功耗墙与 GPU 策略下发", rMode.UserMessage);
+                    return;
+                }
+                _thermalFallbackLatched = false;
                 if (rMode.Success)
                 {
                     _lastAppliedHpcmByte = (byte)wireTm;
@@ -438,6 +455,71 @@ namespace AXION.Services
             return age>=-1 && age<=5 && s.CpuTempC>0 && s.CpuTempC<130 &&
                 (s.GpuAvailable ? (s.GpuTempC>0 && s.GpuTempC<130) : s.CurrentGraphicsMode!=GraphicsMode.Discrete) &&
                 fanCpu>=0 && fanGpu>=0 && fanCpu<12000 && fanGpu<12000;
+        }
+
+        /// <summary>
+        /// 档位写入与回退拦截。返回 true 表示档位已按目标生效，调用方可继续下发 GM22/GM29；
+        /// 返回 false 表示写入失败或固件已回退 L2，调用方必须立即停止，不得下发任何功耗/GPU 设置。
+        /// bypassGuard 仅供内置自检在无守护进程的模拟会话中演练该分支。
+        /// </summary>
+        private bool TryCommitThermalMode(ThermalMode wireTm, bool famcAuto, string label, bool isPreset, bool bypassGuard, out HardwareOpResult failure)
+        {
+            failure = null;
+            if (!bypassGuard && (!GuardHealthy || _suspended))
+            {
+                failure = HardwareOpResult.Fail("守护未就绪，暂不能切换模式");
+                return false;
+            }
+            if (!famcAuto && _guard != null) _guard.Arm();
+
+            HardwareOpResult r1 = _wmi.SetThermalMode(wireTm, famcAuto);
+            if (!r1.Success)
+            {
+                failure = isPreset ? HardwareOpResult.Fail("未切换预设，模式写入失败。" + r1.UserMessage) : r1;
+                return false;
+            }
+            if (r1.ThermalModeFellBack)
+            {
+                // 固件已回退 L2 平衡：不得记录目标档位，也不得让调用方继续下发该档位的功耗墙与 GPU 策略
+                _thermalFallbackLatched = true;
+                _lastAppliedHpcmByte = r1.AppliedThermalModeByte != 0 ? r1.AppliedThermalModeByte : (byte)ThermalMode.Balanced_L2;
+                _lastFamcAuto = true;
+                _lastModeWriteUtc = DateTime.MinValue;
+                _forceWmiRefresh = true;
+                string fbText;
+                if (isPreset)
+                {
+                    _boost = false;
+                    _fanRevision++;
+                    PollCore(true);
+                    RaiseOsd(label, "已回退 L2 平衡");
+                    fbText = "固件拒绝「" + label + "」档位，已回退 L2 平衡并交还 BIOS 自动控扇，未下发该档位的功耗设置。";
+                }
+                else
+                {
+                    fbText = "固件拒绝该档位，已回退 L2 平衡并交还 BIOS 自动控扇，未联动下发功耗设置。";
+                }
+                RaiseNotice(fbText, AlertSeverity.Warning);
+                failure = HardwareOpResult.Fail(fbText);
+                return false;
+            }
+
+            _thermalFallbackLatched = false;
+            _lastAppliedHpcmByte = (byte)wireTm;
+            _lastFamcAuto = famcAuto;
+            _lastModeWriteUtc = famcAuto ? DateTime.MinValue : DateTime.UtcNow;
+            return true;
+        }
+
+        /// <summary>仅供内置自检：在 WMI 测试替身打开时演练档位写入与回退拦截分支。</summary>
+        internal bool RehearseThermalModeWrite(ThermalMode wireTm, bool famcAuto, out HardwareOpResult failure)
+        {
+            lock (_commands)
+            {
+                failure = null;
+                if (_disposed) { failure = HardwareOpResult.Fail("程序已退出"); return false; }
+                return TryCommitThermalMode(wireTm, famcAuto, "自检演练", false, true, out failure);
+            }
         }
 
         private void AbortGuard(string reason)
@@ -887,7 +969,15 @@ namespace AXION.Services
             if (_cleanCreek.IsActive)
             {
                 _cleanCreek.TickCheck(snap, RaiseNotice);
-                if (_cleanCreek.IsActive) return;
+                if (_cleanCreek.IsActive)
+                {
+                    if (_cleanCreek.StopFailures >= 3)
+                    {
+                        // 停止命令连续失败：温控回路不能继续停摆，交由守护进程救援并中止会话
+                        AbortGuard("除尘停止连续失败，已请求固件恢复自动控扇。");
+                    }
+                    return;
+                }
                 if (_guard!=null) _guard.EndCleaning();
                 _lastSentFanCpu100 = _lastSentFanGpu100 = -1;
             }
@@ -1078,7 +1168,10 @@ namespace AXION.Services
                 mode=_wmi.SetThermalMode(fanThermalMode,false);
                 if (mode.Success)
                 {
-                    _lastAppliedHpcmByte=(byte)fanThermalMode;
+                    // famcAuto=false 时固件不会走 L2 回退，仍防御性地以“实际生效档位”为准记账
+                    _lastAppliedHpcmByte = (mode.ThermalModeFellBack && mode.AppliedThermalModeByte != 0)
+                        ? mode.AppliedThermalModeByte : (byte)fanThermalMode;
+                    _thermalFallbackLatched = mode.ThermalModeFellBack;
                     _lastFamcAuto=false;
                     _lastModeWriteUtc=DateTime.UtcNow;
                     // 等待 EC 完成 GM1A 异步模式切换后再下发 GM27+GM2E 与功耗策略，防止 EC 吞掉紧随其后的控扇指令或回落 55W
@@ -1125,6 +1218,20 @@ namespace AXION.Services
             }
             HardwareOpResult automatic = _lastFamcAuto && (_guard==null || !_guard.OwnsFan) ? null :
                 _wmi.SetThermalMode((ThermalMode)_lastAppliedHpcmByte, true);
+            if (automatic != null)
+            {
+                if (automatic.ThermalModeFellBack)
+                {
+                    // 交还 BIOS 控扇时固件拒绝了目标档位并回退 L2：必须记录实际档位并锁存，
+                    // 否则后续会按未生效的目标档位单独下发高功耗墙。
+                    if (automatic.AppliedThermalModeByte != 0) _lastAppliedHpcmByte = automatic.AppliedThermalModeByte;
+                    _thermalFallbackLatched = true;
+                }
+                else if (automatic.Success)
+                {
+                    _thermalFallbackLatched = false;
+                }
+            }
             HardwareOpResult speed=_wmi.SetFanSpeed100Rpm(0,0);
             HardwareOpResult keep=_wmi.SetMaxFanOrKeepalive(false);
             if (automatic != null && !automatic.Success)
@@ -1233,13 +1340,8 @@ namespace AXION.Services
                 ThermalMode wireTm = famcAuto ? tm : ResolveFanControlThermalMode(p);
                 if (!sim)
                 {
-                    if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不能切换模式");
-                    if (!famcAuto) _guard.Arm();
-                    HardwareOpResult r1 = _wmi.SetThermalMode(wireTm, famcAuto);
-                    if (!r1.Success) return HardwareOpResult.Fail("未切换预设，模式写入失败。" + r1.UserMessage);
-                    _lastAppliedHpcmByte = (byte)wireTm;
-                    _lastFamcAuto = famcAuto;
-                    _lastModeWriteUtc = famcAuto ? DateTime.MinValue : DateTime.UtcNow;
+                    HardwareOpResult modeFail;
+                    if (!TryCommitThermalMode(wireTm, famcAuto, p.Name, true, false, out modeFail)) return modeFail;
                 }
                 _boost = false;
                 _fanRevision++;
@@ -1407,6 +1509,7 @@ namespace AXION.Services
                 }
 
                 if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不能写入功耗限制");
+                if (_thermalFallbackLatched) return HardwareOpResult.Fail("当前固件档位已被回退至 L2 平衡，请先重新切换档位成功后再调整功耗限制。");
                 bool isUmaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
                 int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
                 HardwareOpResult rg = isUmaOnly ? HardwareOpResult.Ok("核显模式跳过独显策略") : _wmi.SetGpuPowerPolicy(true, gpuPpab, _cachedDState, _cachedGpst);
@@ -1439,6 +1542,7 @@ namespace AXION.Services
             lock (_commands)
             {
                 if (_disposed) return HardwareOpResult.Fail("程序已退出");
+                if (_thermalFallbackLatched) return HardwareOpResult.Fail("当前固件档位已被回退至 L2 平衡，请先重新切换档位成功后再调整功耗限制。");
                 PresetProfile p = _config.GetActivePreset();
                 int s1, s2, st; string w;
                 SafetyGuard.ValidatePowerLimits(pl1W, pl2W, tppW, out s1, out s2, out st, out w);
@@ -1475,10 +1579,8 @@ namespace AXION.Services
                 bool famcAuto = ((FanControlMode)p.FanModeInt == FanControlMode.AutoBios) && !_fanEngine.Protected;
                 if (!IsSimulationMode)
                 {
-                    if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，暂不能切换模式");
-                    if (!famcAuto) _guard.Arm();
-                    HardwareOpResult r1 = _wmi.SetThermalMode(mode, famcAuto);
-                    if (!r1.Success) return r1;
+                    HardwareOpResult modeFail;
+                    if (!TryCommitThermalMode(mode, famcAuto, "", false, false, out modeFail)) return modeFail;
                 }
                 p.ThermalModeByte = (byte)mode;
                 SaveConfigQuiet();
