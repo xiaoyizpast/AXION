@@ -1,6 +1,6 @@
 # AXION · 轴子
 
-**HP OMEN 多主板 Windows 性能控制台** · `v1.4.1` · Windows x64 · .NET Framework 4.8 · MIT
+**HP OMEN 多主板 Windows 性能控制台** · `v1.4.2` · Windows x64 · .NET Framework 4.8 · MIT
 
 AXION 将 CPU/GPU 实时遥测、双风扇调速、四档性能调度、功耗预算（PL1 / PL2 / TPP）、显卡 MUX 切换与键盘/灯带控制集成于单一轻量桌面窗口中。日常使用可交由 BIOS 自动控扇，高负载时一键开启强冷；手动定速、自定义风扇曲线与深度功耗调校置于高级模式并配有独立后台温控守护。
 
@@ -48,7 +48,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 | --- | --- |
 | **安全预览界面** | 解压便携包后双击 `Run-AXION-Sim.bat`（或指定机型模拟：`Run-AXION-Sim-8D41.bat` / `Run-AXION-Sim-8D3F.bat`），确认标题栏显示「模拟模式」 |
 | **实机使用** | 确认主板在支持列表内，退出或暂止其他控扇软件，再运行 `AXION.exe`（从强制模拟切回实机请用 `Run-AXION-Admin.bat`） |
-| **安装到系统** | 运行 `AXION-Setup-v1.4.1-x64.exe`，默认安装到 `Program Files\AXION` 并自带 `modules\` 模块目录 |
+| **安装到系统** | 运行 `AXION-Setup-v1.4.2-x64.exe`，默认安装到 `Program Files\AXION` 并自带 `modules\` 模块目录 |
 | **安全退出** | 先切回「自动」控扇，确认转速与温度正常后再从托盘菜单退出（直接点右上角关闭默认最小化至托盘） |
 
 > 当前发行版未进行商业代码签名，请仅从本仓库 [Releases](https://github.com/xiaoyizpast/AXION/releases) 下载并核对 `SHA256SUMS.txt`，切勿为此关闭 Windows 安全防护。
@@ -77,7 +77,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 .\AXION.exe --sim
 ```
 
-打包安装程序、便携压缩包并运行全套本地验收（比对版本号、SHA-256、嵌入式主板档案、双守护退出码、28 组自动化自检与 WPF 渲染烟雾测试，不会写入实体硬件）：
+打包安装程序、便携压缩包并运行全套本地验收（比对版本号、SHA-256、嵌入式主板档案、双守护退出码、30 组自动化自检与 WPF 渲染烟雾测试，不会写入实体硬件）：
 
 ```powershell
 .\build-installer.ps1
@@ -86,7 +86,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 ## 验证范围与问题反馈
 
-当前版本包含 **28 组自动化自检**（覆盖三主板 `8F06`/`8D41`/`8D3F` 边界与隔离护栏、Darfon `0D62:54BF` 单键 HID 构帧、单色白光背光路径、Intel 只读 MSR 解码、无驱 CPU 遥测、自定义预设增删与分机型更新路由）与 WPF 全页面渲染烟雾测试。
+当前版本包含 **30 组自动化自检**（覆盖三主板 `8F06`/`8D41`/`8D3F` 边界与隔离护栏、固件回退锁存与除尘故障中止、Darfon `0D62:54BF` 单键 HID 构帧、单色白光背光路径、Intel 只读 MSR 解码、无驱 CPU 遥测、自定义预设增删与分机型更新路由）与 WPF 全页面渲染烟雾测试。
 
 反馈问题时请附上：AXION 版本号、主板 ID、BIOS 版本、供电状态、当前档位、复现步骤以及目标与实测 RPM，并隐去设备序列号和个人路径。若遇风扇持续无响应或温度异常，请第一时间停止高负载并切回「自动」。
 
@@ -126,4 +126,4 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 ## 许可与致谢
 
-AXION 为独立第三方开源项目，与 HP、HyperX、OMEN、AMD、Intel、NVIDIA 或 Microsoft 无官方隶属关系。本项目采用 [MIT 许可证](LICENSE)。感谢 [OmenXHub](https://github.com/MasonDye/OmenXHub)、OmenSuperHub、OmenMon、OmenCore 与 [PawnIO](https://pawnio.eu/) 社区的开源工作。
+AXION 为独立第三方开源项目，与 HP、HyperX、OMEN、AMD、Intel、NVIDIA 或 Microsoft 无官方隶属关系。本项目采用 [MIT 许可证](LICENSE)。感谢 [@Gehuredg](https://github.com/Gehuredg) 提交 P0 安全与温控边界修复 PR，以及 [OmenXHub](https://github.com/MasonDye/OmenXHub)、OmenSuperHub、OmenMon、OmenCore 与 [PawnIO](https://pawnio.eu/) 社区的开源工作。
