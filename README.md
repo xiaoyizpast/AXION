@@ -1,6 +1,6 @@
 # AXION · 轴子
 
-**HP OMEN 多主板 Windows 性能控制台** · `v1.5.0` · Windows x64 · .NET Framework 4.8 · MIT
+**HP OMEN 多主板 Windows 性能控制台** · `v1.5.1` · Windows x64 · .NET Framework 4.8 · MIT
 
 AXION 将 CPU/GPU 实时遥测、双风扇调速、四档性能调度、功耗预算（PL1 / PL2 / TPP）、显卡 MUX 切换与键盘/灯带控制集成于单一轻量桌面窗口中。日常使用可交由 BIOS 自动控扇，高负载时一键开启强冷；手动定速、自定义风扇曲线与深度功耗调校置于高级模式并配有独立后台温控守护。
 
@@ -49,7 +49,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 | --- | --- |
 | **安全预览界面** | 解压便携包后双击 `Run-AXION-Sim.bat`（或指定机型模拟：`Run-AXION-Sim-8D41.bat` / `Run-AXION-Sim-8D3F.bat` / `Run-AXION-Sim-8E35.bat`），确认标题栏显示「模拟模式」 |
 | **实机使用** | 确认主板在支持列表内，退出或暂止其他控扇软件，再运行 `AXION.exe`（从强制模拟切回实机请用 `Run-AXION-Admin.bat`） |
-| **安装到系统** | 运行 `AXION-Setup-v1.5.0-x64.exe`，默认安装到 `Program Files\AXION` 并自带 `modules\` 模块目录 |
+| **安装到系统** | 运行 `AXION-Setup-v1.5.1-x64.exe`，默认安装到 `Program Files\AXION` 并自带 `modules\` 模块目录 |
 | **安全退出** | 先切回「自动」控扇，确认转速与温度正常后再从托盘菜单退出（直接点右上角关闭默认最小化至托盘） |
 
 > 当前发行版未进行商业代码签名，请仅从本仓库 [Releases](https://github.com/xiaoyizpast/AXION/releases) 下载并核对 `SHA256SUMS.txt`，切勿为此关闭 Windows 安全防护。
