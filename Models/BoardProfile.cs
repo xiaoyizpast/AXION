@@ -50,6 +50,7 @@ namespace AXION.Models
         public bool HasChassisLightBar { get; set; }
         public bool WmiControlsChassisLightBarOnly { get; set; }
         public bool IsSingleColorBacklightOnly { get; set; }
+        public bool SupportsDojoLighting { get; set; }
         public byte UnleashedModeByte { get; set; }
         public bool UseTwoByteThermalMode { get; set; }
         public bool UseNativeMaxFanForBoost { get; set; }
@@ -103,6 +104,7 @@ namespace AXION.Models
                 HasChassisLightBar = false,
                 WmiControlsChassisLightBarOnly = false,
                 IsSingleColorBacklightOnly = false,
+                SupportsDojoLighting = true,
                 UnleashedModeByte = (byte)ThermalMode.Unleashed_L8,
                 UseTwoByteThermalMode = false,
                 UseNativeMaxFanForBoost = false,
@@ -150,6 +152,7 @@ namespace AXION.Models
                 HasChassisLightBar = true,
                 WmiControlsChassisLightBarOnly = true,
                 IsSingleColorBacklightOnly = false,
+                SupportsDojoLighting = true,
                 // 8D41 远程 SSH 实机实锤 (BIOS F.24 / EC 38.46 + OmenSuperHub 对照)：
                 // 1. GM1A 必须仅发 2 字节 {0xFF, mode}（发第 3 字节 0x01 会将 EC 控扇状态机锁死 ~120s！）；
                 // 2. 强冷走原生 GM27(1)，手动/曲线走 GM27(0)+GM2E（CPU<=60, GPU<=58 对齐 ACPI CPUF/GPUF）；
@@ -201,6 +204,7 @@ namespace AXION.Models
                 HasChassisLightBar = false,
                 WmiControlsChassisLightBarOnly = false,
                 IsSingleColorBacklightOnly = true,
+                SupportsDojoLighting = true,
                 // 8D3F 远程 SSH 实机实锤 (BIOS F.13 / EC 77.34 + GM28=E6 00 35 01 03 C8 01 0D 2D 13):
                 // 1. 230W 适配器，GM28[4]=0x03 (无 L8 解锁) -> 狂暴/大师使用纯 2 字节 GM1A(0xFF, 0x31)；
                 // 2. 强冷走原生 GM27(1) (~5208/5300 RPM，对齐 GM28[2]=0x35)，手动/曲线走 GM27(0)+GM2E；
@@ -211,6 +215,59 @@ namespace AXION.Models
                 UseNativeMaxFanForBoost = true,
                 RequiresUnleashedModeForManualFan = false,
                 PostModeSwitchDelayMs = 1200,
+                SplitPowerLimitAndTppWrites = true
+            };
+        }
+
+        public static BoardProfile CreateDefault8E35()
+        {
+            return new BoardProfile
+            {
+                BoardId = "8E35",
+                Status = "experimental",
+                DeviceLabel = "OMEN 16 (暗影精灵11 锐龙)",
+                DisplayName = "HP OMEN 16 2025 (8E35)",
+                PlatformCodename = "OMEN_16_ap0xxx",
+                CpuVendor = "AMD",
+                CpuModelHint = "AMD Ryzen 9 8945HX",
+                GpuModelHint = "NVIDIA GeForce RTX 5060 Laptop GPU",
+                GpuDefaultTgpW = 80,
+                GpuMaxTgpW = 115,
+                Pl1MinW = 15,
+                Pl1MaxW = 120,
+                Pl2MinW = 15,
+                Pl2MaxW = 130,
+                TppMinW = 45,
+                TppMaxW = 195,
+                FanMinNonZero100Rpm = 16,
+                FanMaxSafe100Rpm = 48,
+                FanMaxGpu100Rpm = 51,
+                FanBoostTarget100Rpm = 48,
+                FanEmergencyCpu100Rpm = 48,
+                FanEmergencyGpu100Rpm = 51,
+                IrThrottleMinC = 42,
+                IrThrottleMaxC = 54,
+                IrDefaultThresholdC = 50,
+                SupportsAdvancedOptimus = true,
+                CleanCreekWriteAllowed = false,
+                SupportsAmdCppc = true,
+                SupportsAmdCurveOptimizer = true,
+                UsePowerOverlay = false,
+                HasPerKeyRgb = false,
+                HasChassisLightBar = false,
+                WmiControlsChassisLightBarOnly = false,
+                IsSingleColorBacklightOnly = false,
+                SupportsDojoLighting = false,
+                // 8E35 远程 SSH 实机与 DSDT 反编译实锤 (BIOS F.08 / EC 99.20 + GM28=E6 00 2D 01 0B 00 01 07 2D):
+                // 1. 230W 适配器，GM28[4]=0x0B (无 L8 解锁) -> 狂暴/大师使用纯 2 字节 GM1A(0xFF, 0x31) + 1000ms + 拆分写 GM29；
+                // 2. 强冷走原生 GM27(1) (实测稳态 4813/5133 RPM，对齐 DSDT P1F1=0x30 / P1F2=0x33)；手动走 GM27(0)+GM2E；
+                // 3. 四区 WMI RGB (LM02/LM03/LM04/LM05)，DSDT 中 LM0B(Dojo) 为空桩，须自动走 BasicFourZone(LM03) 驱动静态与 9 种动态灯效；
+                // 4. GM35/36 返回 RC=5，不支持逆转除尘。
+                UnleashedModeByte = (byte)ThermalMode.Performance_L7,
+                UseTwoByteThermalMode = true,
+                UseNativeMaxFanForBoost = true,
+                RequiresUnleashedModeForManualFan = false,
+                PostModeSwitchDelayMs = 1000,
                 SplitPowerLimitAndTppWrites = true
             };
         }
@@ -228,12 +285,15 @@ namespace AXION.Models
             BoardProfile p8f06 = BoardProfile.CreateDefault8F06();
             BoardProfile p8d41 = BoardProfile.CreateDefault8D41();
             BoardProfile p8d3f = BoardProfile.CreateDefault8D3F();
+            BoardProfile p8e35 = BoardProfile.CreateDefault8E35();
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8F06.json", p8f06);
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8D41.json", p8d41);
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8D3F.json", p8d3f);
+            ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8E35.json", p8e35);
             _profiles[p8f06.BoardId] = p8f06;
             _profiles[p8d41.BoardId] = p8d41;
             _profiles[p8d3f.BoardId] = p8d3f;
+            _profiles[p8e35.BoardId] = p8e35;
             _active = p8f06;
         }
 
@@ -329,6 +389,8 @@ namespace AXION.Models
                         {
                             int maxRpm = GetInt(fan, "maxSafeRpm", 0);
                             if (maxRpm >= 3000 && maxRpm <= 8000) target.FanMaxSafe100Rpm = maxRpm / 100;
+                            int maxGpuRpm = GetInt(fan, "maxGpuRpm", 0);
+                            if (maxGpuRpm >= 3000 && maxGpuRpm <= 8000) target.FanMaxGpu100Rpm = maxGpuRpm / 100;
                             int minRpm = GetInt(fan, "minNonZeroRpm", 0);
                             if (minRpm >= 1000 && minRpm <= 3000) target.FanMinNonZero100Rpm = minRpm / 100;
                             bool ccWrite;
@@ -368,6 +430,8 @@ namespace AXION.Models
                         {
                             bool singleColor;
                             if (TryGetBool(light, "isSingleColorBacklightOnly", out singleColor)) target.IsSingleColorBacklightOnly = singleColor;
+                            bool dojoSupport;
+                            if (TryGetBool(light, "supportsDojoLM0B", out dojoSupport)) target.SupportsDojoLighting = dojoSupport;
                         }
                     }
                 }

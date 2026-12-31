@@ -1,6 +1,6 @@
 # AXION 使用风险与免责条款
 
-适用于 AXION 1.4.2 · 条款修订版 2
+适用于 AXION 1.5.0 · 条款修订版 2
 
 **实机模式可以修改风扇、功耗和其他硬件设置。仅在主板型号、传感器读数和散热状态均已确认时使用。** 只想查看界面时，请用 `AXION.exe --sim` 启动。双击主程序可能请求管理员权限并进入实机模式。
 
@@ -8,7 +8,7 @@
 
 AXION 是独立的第三方开源项目，未获 HP、HyperX、OMEN、AMD、NVIDIA 或 Microsoft 的官方授权或背书。文中商标与产品名归各自权利人所有，用于说明兼容性。
 
-本版面向三类 HP OMEN 主板档案：（1）**`8F06`（已验证）**：HP OMEN 16 系列，参考配置为 BIOS F.04、AMD Ryzen 9 9955HX 与 NVIDIA GeForce RTX 5060/5070 Laptop GPU；（2）**`8D41`（实验性）**：HP OMEN MAX 16 2025 (`16-ah0xxx`)，参考配置为 BIOS F.24、Intel Core Ultra 9 275HX 与 RTX 5070 Ti Laptop GPU；（3）**`8D3F`（实验性）**：HP OMEN 16 2025 / 暗影精灵 11 Intel (`16-am0xxx`)，参考配置为 BIOS F.13、Intel Core i7-14650HX 与 RTX 5060 Laptop GPU。Intel 机型 MSR 保持严格只读且已锁定不支持/未验证的逆转除尘写入。相同商品名、相似配置或通过启动检查都不能保证其他固件版本兼容。更换硬件、更新 BIOS 或驱动后，请重新核对读数、功耗上限和风扇响应。
+本版面向四类 HP OMEN 主板档案：（1）**`8F06`（已验证）**：HP OMEN 16 系列，参考配置为 BIOS F.04、AMD Ryzen 9 9955HX 与 NVIDIA GeForce RTX 5060/5070 Laptop GPU；（2）**`8D41`（实验性）**：HP OMEN MAX 16 2025 (`16-ah0xxx`)，参考配置为 BIOS F.24、Intel Core Ultra 9 275HX 与 RTX 5070 Ti Laptop GPU；（3）**`8D3F`（实验性）**：HP OMEN 16 2025 / 暗影精灵 11 Intel (`16-am0xxx`)，参考配置为 BIOS F.13、Intel Core i7-14650HX 与 RTX 5060 Laptop GPU；（4）**`8E35`（实验性）**：HP OMEN 16 2025 / 暗影精灵 11 锐龙版 (`16-ap0xxx`)，参考配置为 BIOS F.08、AMD Ryzen 9 8945HX 与 RTX 5060 Laptop GPU。Intel 机型 MSR 保持严格只读，且所有未支持/未验证逆转除尘的机型均已锁定禁止写入。相同商品名、相似配置或通过启动检查都不能保证其他固件版本兼容。更换硬件、更新 BIOS 或驱动后，请重新核对读数、功耗上限和风扇响应。
 
 ## 2. 实机控制的风险
 

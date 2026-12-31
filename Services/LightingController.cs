@@ -121,6 +121,7 @@ namespace AXION.Services
                 if (dualPerKeyMode)
                     return ApplyDualPerKeyAndLightBar(cfg, bright, simulated, wdlEnabled);
 
+                int effectiveProto = ResolveEffectiveProtocolMode(cfg.ProtocolMode);
                 HardwareOpResult result;
                 if (bright > 0 && cfg.UseDojoAnimation)
                 {
@@ -131,9 +132,9 @@ namespace AXION.Services
                     _status = bright == 0 ? (cfg.Enabled ? "亮度为 0%，调高后恢复" : "背光已关闭")
                         : (cfg.TempSyncMode ? "随温度变色" : "四区静态颜色");
                     if (simulated) result = HardwareOpResult.Ok("[模拟] " + _status, true);
-                    else if (bright == 0) result = _wmi.SetLightingOff(cfg.ProtocolMode);
+                    else if (bright == 0) result = _wmi.SetLightingOff(effectiveProto);
                     else result = _wmi.SetFourZoneStaticColors(ParseFourZones(cfg.ZoneHexColors, cfg.ReverseZoneOrder),
-                        bright, cfg.ProtocolMode);
+                        bright, effectiveProto);
                 }
 
                 if (!result.Success)
@@ -238,6 +239,14 @@ namespace AXION.Services
             }
         }
 
+        private static int ResolveEffectiveProtocolMode(int requestedMode)
+        {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            if (bp != null && !bp.SupportsDojoLighting)
+                return 2;
+            return requestedMode;
+        }
+
         private HardwareOpResult StartAnimation(LightingConfig cfg, int brightness, bool simulated)
         {
             _animSimulated = simulated;
@@ -248,7 +257,8 @@ namespace AXION.Services
             _animBrightness = brightness;
             _animReverseZones = cfg.ReverseZoneOrder;
             _animBaseRgb = ParseFourZones(cfg.ZoneHexColors, false);
-            _animProtocol = cfg.ProtocolMode == 2 ? 2 : 1;
+            bool dojoSupported = BoardProfileRegistry.Active == null || BoardProfileRegistry.Active.SupportsDojoLighting;
+            _animProtocol = (!dojoSupported || cfg.ProtocolMode == 2) ? 2 : 1;
             _failures = _busyFrames = 0;
 
             // Start with the effect's actual colors. The saved static zones can all be black.

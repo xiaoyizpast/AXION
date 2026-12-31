@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$version = '1.4.2'
+$version = '1.5.0'
 $setup = Join-Path $dist "AXION-Setup-v$version-x64.exe"
 $zip = Join-Path $dist "AXION-v$version-Portable-x64.zip"
 $exe = Join-Path $root 'AXION.exe'
@@ -25,7 +25,7 @@ foreach ($rel in $files) {
     } finally { $stream.Dispose() }
 }
 $application = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
-foreach ($prof in @('HP-8F06.json','HP-8D41.json','HP-8D3F.json')) {
+foreach ($prof in @('HP-8F06.json','HP-8D41.json','HP-8D3F.json','HP-8E35.json')) {
     $ps = $application.GetManifestResourceStream('AXION.Profiles.' + $prof)
     if (!$ps) { throw "Missing embedded profile: $prof" }
     try {

@@ -847,6 +847,8 @@ namespace AXION.Tests
                     "守护进程必须绑定 8D41 主板档案以保证日志隔离与救援 2 字节 GM1A");
                 Assert(ThermalWatchdog.SelectSupportedBoard("8D3F") && BoardProfileRegistry.Active.BoardId == "8D3F" && BoardProfileRegistry.Active.UseTwoByteThermalMode,
                     "守护进程必须绑定 8D3F 主板档案");
+                Assert(ThermalWatchdog.SelectSupportedBoard("8E35") && BoardProfileRegistry.Active.BoardId == "8E35" && BoardProfileRegistry.Active.UseTwoByteThermalMode,
+                    "守护进程必须绑定 8E35 主板档案");
                 Assert(!ThermalWatchdog.SelectSupportedBoard("FFFF"), "守护进程必须拦截未适配主板");
             }
             finally
@@ -952,6 +954,7 @@ namespace AXION.Tests
                 Assert(BoardProfileRegistry.IsSupportedBoard("8F06")
                     && BoardProfileRegistry.IsSupportedBoard("8d41")
                     && BoardProfileRegistry.IsSupportedBoard("8D3F")
+                    && BoardProfileRegistry.IsSupportedBoard("8E35")
                     && !BoardProfileRegistry.IsSupportedBoard("8F07"), "多主板白名单校验失败");
 
                 Assert(BoardProfileRegistry.SelectBoard("8D41"), "切换至 8D41 Profile 失败");
@@ -1044,6 +1047,45 @@ namespace AXION.Tests
                     scCfg.Enabled = false;
                     HardwareOpResult scOff = scCtrl.Apply(scCfg, false, false);
                     Assert(scOff.Success && scWmi.OffWrites == 1, "8D3F 关闭白光背光应调用 SetLightingOff");
+                }
+
+                // 2d. 8E35 (暗影精灵 11 锐龙版 / 16-ap0xxx) 多主板隔离、AMD 功耗/双扇上限、2字节 GM1A 与无 Dojo 四区 Basic 自动路由校验
+                Assert(BoardProfileRegistry.SelectBoard("8E35"), "切换至 8E35 Profile 失败");
+                BoardProfile p8e35 = BoardProfileRegistry.Active;
+                Assert(p8e35.IsAmd && p8e35.IsExperimental
+                    && p8e35.Pl1MinW == 15 && p8e35.Pl1MaxW == 120
+                    && p8e35.Pl2MinW == 15 && p8e35.Pl2MaxW == 130
+                    && p8e35.TppMinW == 45 && p8e35.TppMaxW == 195
+                    && p8e35.FanMinNonZero100Rpm == 16 && p8e35.FanMaxSafe100Rpm == 48 && p8e35.FanMaxGpu100Rpm == 51
+                    && p8e35.UseTwoByteThermalMode && p8e35.UseNativeMaxFanForBoost
+                    && p8e35.PostModeSwitchDelayMs == 1000 && p8e35.SplitPowerLimitAndTppWrites
+                    && p8e35.SupportsAdvancedOptimus && !p8e35.CleanCreekWriteAllowed
+                    && p8e35.SupportsAmdCppc && p8e35.SupportsAmdCurveOptimizer
+                    && !p8e35.UsePowerOverlay && !p8e35.IsSingleColorBacklightOnly && !p8e35.SupportsDojoLighting,
+                    "8E35 Profile 关键硬件参数与护栏不符");
+                Assert(ConfigStore.DataDir.EndsWith("HP-8E35", StringComparison.OrdinalIgnoreCase), "8E35 配置目录未隔离");
+                Assert(!ConfigStore.MayReadLegacy("8E35", false), "8E35 不得继承旧版 8F06 配置");
+                Assert(HpBiosWmiClient.ResolveWireThermalModeByte(ThermalMode.Unleashed_L8) == (byte)ThermalMode.Performance_L7
+                    && SafetyGuard.ValidatePowerLimits(15, 15, 45, out pl1, out pl2, out tpp, out w) && pl1 == 15 && tpp == 45
+                    && SafetyGuard.ValidatePowerLimits(120, 130, 195, out pl1, out pl2, out tpp, out w) && pl1 == 120 && pl2 == 130 && tpp == 195
+                    && SafetyGuard.ValidateGraphicsModeTarget(GraphicsMode.Optimus_UnsupportedOn8F06, out muxErr)
+                    && !SafetyGuard.CheckCleanCreekPreconditions(cleanSnap, out ccFails),
+                    "8E35 功耗/MUX/CleanCreek 护栏校验失败");
+                byte f8e35Cpu, f8e35Gpu;
+                Assert(SafetyGuard.ValidateFanTarget(48, 12, out f8e35Cpu, out f8e35Gpu, out w)
+                    && f8e35Cpu == 48 && f8e35Gpu == 16, "8E35 风扇 1600..4800/5100 RPM 边界校验失败");
+                TestKeyboard wmi8e35 = new TestKeyboard { AllowOff = true };
+                using (LightingController c8e35 = new LightingController(wmi8e35, wmi8e35.Schedule))
+                {
+                    LightingConfig lCfg = new LightingConfig { Enabled = true, BrightnessPct = 80, ProtocolMode = 0, UseDojoAnimation = false };
+                    HardwareOpResult rStatic = c8e35.Apply(lCfg, false, false);
+                    Assert(rStatic.Success && wmi8e35.BasicWrites == 1 && wmi8e35.DojoWrites == 0,
+                        "8E35 静态四区 RGB 应自动走 Basic(LM03) 而非空桩 Dojo(LM0B)");
+                    lCfg.UseDojoAnimation = true;
+                    lCfg.DojoEffectId = 4;
+                    HardwareOpResult rAnim = c8e35.Apply(lCfg, false, false);
+                    Assert(rAnim.Success && wmi8e35.BasicWrites == 2 && wmi8e35.DojoWrites == 0,
+                        "8E35 动态灯效首帧应自动走 Basic(LM03) 通道");
                 }
                 Assert(BoardProfileRegistry.SelectBoard("8D41"), "恢复至 8D41 继续后续校验失败");
 

@@ -647,7 +647,9 @@ namespace AXION.Hardware
             // 1. BasicFourZone 通道 (LM05 亮度 + LM02/LM03 色表)
             if (protocolMode == 0 || protocolMode == 2)
             {
-                SetLightingBrightness(brightnessPct);
+                bool scaleRgb = (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsDojoLighting && brightnessPct < 100);
+                double scale = scaleRgb ? (Math.Max(0, Math.Min(100, brightnessPct)) / 100.0) : 1.0;
+                SetLightingBrightness(scaleRgb ? 100 : brightnessPct);
                 byte[] table; uint rc; string err;
                 if (!InvokeRaw(HardwareConstants.WmiCmdLighting, 0x02, new byte[1] { 0 }, 128, out table, out rc, out err)
                     || table == null || table.Length < 37)
@@ -657,9 +659,9 @@ namespace AXION.Hardware
                 for (int z = 0; z < 4; z++)
                 {
                     int idx = 25 + z * 3;
-                    table[idx] = zoneRgb4x3[z, 0];
-                    table[idx + 1] = zoneRgb4x3[z, 1];
-                    table[idx + 2] = zoneRgb4x3[z, 2];
+                    table[idx] = (byte)Math.Round(zoneRgb4x3[z, 0] * scale);
+                    table[idx + 1] = (byte)Math.Round(zoneRgb4x3[z, 1] * scale);
+                    table[idx + 2] = (byte)Math.Round(zoneRgb4x3[z, 2] * scale);
                 }
                 byte[] outB;
                 basicOk = InvokeRaw(HardwareConstants.WmiCmdLighting, 0x03, table, 0, out outB, out rc, out err);
@@ -739,6 +741,8 @@ namespace AXION.Hardware
 
                 if (protocolMode == 2)
                 {
+                    bool scaleRgb = (BoardProfileRegistry.Active != null && !BoardProfileRegistry.Active.SupportsDojoLighting && brightnessPct < 100);
+                    double scale = scaleRgb ? (Math.Max(0, Math.Min(100, brightnessPct)) / 100.0) : 1.0;
                     if (_cachedColorTable128 == null || _cachedColorTable128.Length < 128)
                     {
                         byte[] readTab;
@@ -751,9 +755,9 @@ namespace AXION.Hardware
                     for (int z = 0; z < 4; z++)
                     {
                         int idx = 25 + z * 3;
-                        _cachedColorTable128[idx] = zoneRgb4x3[z, 0];
-                        _cachedColorTable128[idx + 1] = zoneRgb4x3[z, 1];
-                        _cachedColorTable128[idx + 2] = zoneRgb4x3[z, 2];
+                        _cachedColorTable128[idx] = (byte)Math.Round(zoneRgb4x3[z, 0] * scale);
+                        _cachedColorTable128[idx + 1] = (byte)Math.Round(zoneRgb4x3[z, 1] * scale);
+                        _cachedColorTable128[idx + 2] = (byte)Math.Round(zoneRgb4x3[z, 2] * scale);
                     }
                     if (InvokeRaw(HardwareConstants.WmiCmdLighting, 0x03, _cachedColorTable128, 0, out outB, out rc, out err))
                         okAny = true;

@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "boardId": "8E35",
+  "status": "experimental",
+  "marketingName": "HP OMEN 16 2025 (16-ap0xxx / 暗影精灵 11 锐龙版)",
+  "referenceSku": "BN6D5PA#AB2",
+  "referenceBios": "F.08",
+  "referenceBiosDate": "2025-07-24",
+  "referenceEc": "99.20",
+  "cpuVendor": "AMD",
+  "cpuModelHint": "AMD Ryzen 9 8945HX",
+  "cpuTopology": {
+    "physicalCores": 16,
+    "logicalProcessors": 32,
+    "baseClockMhz": 2501,
+    "isHybrid": false,
+    "ccdCount": 2
+  },
+  "gpu": {
+    "detectionMode": "nvml_dynamic",
+    "referenceModel": "NVIDIA GeForce RTX 5060 Laptop GPU",
+    "pciDeviceId": "0x2D1910DE",
+    "pciSubSystemId": "0x8E35103C",
+    "defaultTgpW": 80,
+    "maxTgpW": 115,
+    "supportsAdvancedOptimus": true
+  },
+  "displays": {
+    "internalPanel": "DISPLAY\\AUO8FAE",
+    "internalResolution": "2560x1600",
+    "internalSupportedHz": [60, 240]
+  },
+  "mux": {
+    "supportedModes": [0, 1, 2, 3],
+    "observedDefaultMode": 1,
+    "gm28GpuMuxMaskHex": "0x07",
+    "supportsAdvancedOptimus": true
+  },
+  "powerLimits": {
+    "source": "Live SSH probe (DSDT decompilation + GM28 + GM29/GM2A readback verification) & OmenCore/OmenXHub cross-check",
+    "adapterRatedPowerW": 230,
+    "pl1MinW": 15,
+    "pl1MaxW": 120,
+    "pl2MinW": 15,
+    "pl2MaxW": 130,
+    "tppMinW": 45,
+    "tppMaxW": 195,
+    "irThrottleMinC": 42,
+    "irThrottleMaxC": 54,
+    "loadLineLevels": 0,
+    "observedGM2A_L2": {
+      "osptPl2W": 55,
+      "osplPl1W": 55,
+      "atppW": 30
+    },
+    "powerPlanStrategy": "classic_power_plan",
+    "availableClassicPlans": [
+      "381b4222-f694-41f0-9685-ff5bb260df2e",
+      "ca5db59e-dcd2-422e-8a88-86a1eb9ac826"
+    ]
+  },
+  "fan": {
+    "fanCount": 2,
+    "minNonZeroRpm": 1600,
+    "maxSafeRpm": 4800,
+    "maxGpuRpm": 5100,
+    "fanMaxRpmObserved": "4813/5133",
+    "gm28MaxFanByteHex": "0x2D",
+    "dsdtP1F1MaxHex": "0x30",
+    "dsdtP1F2MaxHex": "0x33",
+    "supportsFanQueryGM11": true,
+    "supportsFanQueryGM2D": true,
+    "supportsFanQueryGM38": false,
+    "supportsMaxFanGM26": true,
+    "cleanCreekWriteAllowed": false,
+    "gm28DesignHexHead": "E6 00 2D 01 0B 00 01 07 2D 00 00 00 00 00 00 00"
+  },
+  "oghUiModes": ["节能", "平衡", "狂暴", "大师"],
+  "thermalModes": {
+    "status": "live_verified_via_ssh",
+    "useTwoByteThermalMode": true,
+    "useNativeMaxFanForBoost": true,
+    "balanced_L2": "0x30",
+    "performance_L7": "0x31",
+    "unleashedMappedTo": "0x31"
+  },
+  "lighting": {
+    "type": "four_zone_wmi_basic",
+    "wmiLM01Hex": "0x07 0x55",
+    "supportsDojoLM0B": false,
+    "supportsBasicLM03": true,
+    "isSingleColorBacklightOnly": false,
+    "hasPerKeyRgb": false,
+    "hasChassisLightBar": false,
+    "wmiControlsChassisLightBarOnly": false
+  },
+  "pawnIoModules": {
+    "pawnIoInstalledOnSampleHost": true,
+    "msr": "AMDFamily17.bin",
+    "smu": "RyzenSMU.bin"
+  },
+  "verification": {
+    "readOnlyVerified": true,
+    "writeVerified": true,
+    "notes": "Live SSH verified on 8E35 (R9 8945HX + RTX 5060, BIOS F.08, EC 99.20): 2-byte GM1A(0x31), native GM27(1) boost to 4813/5133 RPM aligned with DSDT P1F1/P1F2 (0x30/0x33), manual GM2E 3500/4500/4800-5100 RPM exact lock, auto restore, GM29->GM2A PL1/PL2/TPP exact readback, 4-zone WMI Basic LM02/LM03/LM04/LM05 verified (LM0B is ACPI no-op stub)."
+  }
+}
