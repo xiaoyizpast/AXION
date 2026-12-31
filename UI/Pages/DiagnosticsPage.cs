@@ -459,10 +459,21 @@ namespace AXION.UI.Pages
 
         private void OnRunSelfTest(object sender, RoutedEventArgs e)
         {
-            string rep;
-            bool ok = SelfTestRunner.RunAllInProcess(out rep);
-            RefreshLogs();
-            if (_toast != null) _toast(ok ? "全部内置安全与算法自检通过！" : "自检发现异常，请查看下方日志", ok ? AlertSeverity.Success : AlertSeverity.Danger);
+            Button button = sender as Button;
+            if (button != null) button.IsEnabled = false;
+            if (_toast != null) _toast("正在独立进程中运行自检…", AlertSeverity.Info);
+            string exe = GetSelfExePath();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string summary;
+                bool ok = SelfTestRunner.RunIsolated(exe, out summary);
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (button != null) button.IsEnabled = true;
+                    RefreshLogs();
+                    if (_toast != null) _toast(ok ? "全部内置安全与算法自检通过！" : "自检发现异常，请查看下方日志", ok ? AlertSeverity.Success : AlertSeverity.Danger);
+                }));
+            });
         }
 
         private void OnToggleAutoStart(object sender, RoutedEventArgs e)
@@ -473,11 +484,20 @@ namespace AXION.UI.Pages
                 return;
             }
             string exe = Process.GetCurrentProcess().MainModule.FileName;
-            string taskName = "AXIONAutoStart";
+            string taskName = AutoStartTask.TaskName;
             try
             {
-                bool exists = RunSchtasks("/Query /TN " + taskName) == 0;
-                if (exists)
+                string taskXml = AutoStartTask.ReadXml();
+                if (taskXml != null && AutoStartTask.NeedsRepair(taskXml))
+                {
+                    if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "修复开机计划任务",
+                        "现有自启任务带有系统默认限制：电池供电时不启动、拔电即强制结束 AXION、最长运行 72 小时。是否移除这些限制？", "修复"))
+                    {
+                        AutoStartTask.RepairExisting();
+                        if (_toast != null) _toast("自启任务已修复，重启 AXION 后完全生效", AlertSeverity.Success);
+                    }
+                }
+                else if (taskXml != null)
                 {
                     if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "移除开机计划任务", "已检测到现有自启任务 AXIONAutoStart，是否移除？", "移除"))
                     {
@@ -498,9 +518,8 @@ namespace AXION.UI.Pages
                     if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this), "创建开机免 UAC 自启任务",
                         "将创建最高权限计划任务 AXIONAutoStart（开机静默启动至托盘 --tray --unlock-live）。确认创建？", "创建"))
                     {
-                        string args = string.Format("/Create /TN {0} /TR \"\\\"{1}\\\" --tray --unlock-live\" /SC ONLOGON /RL HIGHEST /F", taskName, exe);
-                        int rc = RunSchtasks(args);
-                        if (_toast != null) _toast(rc == 0 ? "开机自启计划任务已创建" : "创建失败 (rc=" + rc + ")", rc == 0 ? AlertSeverity.Success : AlertSeverity.Danger);
+                        AutoStartTask.Create(exe);
+                        if (_toast != null) _toast("开机自启计划任务已创建", AlertSeverity.Success);
                     }
                 }
             }

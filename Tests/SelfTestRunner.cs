@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using AXION.Hardware;
 using AXION.Models;
@@ -21,7 +25,63 @@ namespace AXION.Tests
             public string Detail;
         }
 
-        public static bool RunAllInProcess(out string report)
+        /// <summary>
+        /// 实机会话中的唯一入口。自检会切换全局主板档案并用测试替身拦截全部 WMI 写入，
+        /// 必须放在独立进程里，否则会干扰正在运行的温控。
+        /// </summary>
+        public static bool RunIsolated(string exePath, out string summary)
+        {
+            summary = "";
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exePath, "--selftest --report-stdout")
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, StandardOutputEncoding = new UTF8Encoding(false)
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    Task<string> output = p.StandardOutput.ReadToEndAsync();
+                    if (!p.WaitForExit(90000))
+                    {
+                        try { p.Kill(); } catch { }
+                        AppLogger.Error("SELFTEST", "自检进程超时，已结束");
+                        return false;
+                    }
+                    summary = output.Wait(5000) ? output.Result : "";
+                    bool ok = p.ExitCode == 0;
+                    foreach (string raw in summary.Split('\n'))
+                    {
+                        string line = raw.Trim();
+                        if (line.StartsWith("[FAIL]", StringComparison.Ordinal)) AppLogger.Error("SELFTEST", line);
+                        else if (line.StartsWith("汇总", StringComparison.Ordinal)) AppLogger.Info("SELFTEST", line);
+                    }
+                    if (!ok) AppLogger.Error("SELFTEST", "自检未通过，退出码 " + p.ExitCode);
+                    return ok;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("SELFTEST", "无法启动自检进程", ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>仅供 --selftest 独立进程调用，结束后恢复进入时的主板档案。</summary>
+        internal static bool RunAllInProcess(out string report)
+        {
+            string board = BoardProfileRegistry.Active.BoardId;
+            bool pinned = BoardProfileRegistry.IsPinnedForSimulation;
+            try { return RunAll(out report); }
+            finally
+            {
+                BoardProfileRegistry.ResetToDefault();
+                if (pinned) BoardProfileRegistry.PinSimulatedBoard(board);
+                else BoardProfileRegistry.SelectBoard(board);
+            }
+        }
+
+        private static bool RunAll(out string report)
         {
             List<TestCaseResult> results = new List<TestCaseResult>();
             RunTest(results, "1. SafetyGuard 功耗墙边界与 0xFF 哨兵防护", TestPowerLimitBounds);
@@ -55,6 +115,13 @@ namespace AXION.Tests
             RunTest(results, "28. 多主板架构 (8F06/8D41)、Intel 只读 MSR 解码与分机型更新路由", TestMultiBoardAndPerModelUpdates);
             RunTest(results, "29. 固件回退 L2 时必须中止且不得下发功耗墙/GPU 策略", TestThermalFallbackBlocksPowerWrites);
             RunTest(results, "30. 除尘停止连续失败必须计数并中止会话，不得冻结温控回路", TestCleanCreekStopFailureAbortsSession);
+            RunTest(results, "31. 自启任务不受电池/时长限制，旧任务只修复限制项", TestAutoStartTask);
+            RunTest(results, "32. 会话内交还 BIOS 控扇后必须补写功耗墙，测温失效时不补写", TestFanReleaseRestoresPower);
+            RunTest(results, "33. GM2A 单次读取失败沿用有效值，持续失联才清零", TestPowerReadbackCache);
+            RunTest(results, "34. 显卡模式写入后重启前不改变温控判断", TestGraphicsModePending);
+            RunTest(results, "35. 独显失联仅在 BIOS 控扇且其余读数有效时限时等待", TestGpuSensorGrace);
+            RunTest(results, "36. HID 重叠 I/O 完成、超时取消与后续读取", TestOverlappedTransfer);
+            RunTest(results, "37. WMI 任意调用异常后丢弃失效连接", TestWmiReconnect);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
@@ -247,6 +314,148 @@ namespace AXION.Tests
                 }
             }
             finally { HpBiosWmiClient.ResetTestDouble(); }
+        }
+
+        private static void TestAutoStartTask()
+        {
+            string fresh = AutoStartTask.BuildXml(@"C:\Program Files\A&B\AXION.exe", "S-1-5-18");
+            Assert(!AutoStartTask.NeedsRepair(fresh) && fresh.Contains("A&amp;B"), "新任务定义应无限制且路径已转义");
+
+            string old = "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo /><Triggers><LogonTrigger /></Triggers>" +
+                "<Settings><DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>true</StopIfGoingOnBatteries><Enabled>false</Enabled></Settings>" +
+                "<Actions><Exec><Command>X.exe</Command></Exec></Actions></Task>";
+            Assert(AutoStartTask.NeedsRepair(old), "schtasks 默认任务必须判定为需要修复");
+            string repaired = AutoStartTask.RepairXml(old);
+            Assert(!AutoStartTask.NeedsRepair(repaired), "修复后不得再次提示");
+            Assert(repaired.Contains("<StopIfGoingOnBatteries>false<") && repaired.Contains("<DisallowStartIfOnBatteries>false<")
+                && repaired.Contains("<ExecutionTimeLimit>PT0S<"), "电池与时长限制未移除");
+            Assert(repaired.Contains("<Enabled>false</Enabled>") && repaired.Contains("X.exe"), "修复不得改变启用状态与命令行");
+            string tuned = repaired.Replace("<StopIfGoingOnBatteries>false<", "<StopIfGoingOnBatteries>true<");
+            Assert(!AutoStartTask.NeedsRepair(tuned), "修复之后用户手动改动的任务不得再被覆盖");
+            Assert(!AutoStartTask.NeedsRepair(null), "没有任务时无需修复");
+        }
+
+        private static void TestFanReleaseRestoresPower()
+        {
+            HpBiosWmiClient.ResetTestDouble();
+            try
+            {
+                HpBiosWmiClient.TestDoubleEnabled = true;
+                AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+                using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true, true))
+                {
+                    coord.Initialize();
+                    HpBiosWmiClient.ResetTestDouble();
+                    HpBiosWmiClient.TestDoubleEnabled = true;
+                    Assert(coord.RehearseFanRelease(true).Success, "替身模式下交还风扇应成功");
+                    List<string> calls = HpBiosWmiClient.TestDoubleCalls;
+                    int mode = calls.LastIndexOf("GM1A");
+                    Assert(mode >= 0 && calls.IndexOf("GM22") > mode && calls.IndexOf("GM29") > mode, "GM1A 之后必须补写 GM22 与 GM29");
+
+                    HpBiosWmiClient.ResetTestDouble();
+                    HpBiosWmiClient.TestDoubleEnabled = true;
+                    coord.RehearseFanRelease(false);
+                    Assert(HpBiosWmiClient.TestDoubleCalled("GM1A") && !HpBiosWmiClient.TestDoubleCalled("GM29"), "测温失效时不得补写功耗墙");
+
+                    HpBiosWmiClient.ResetTestDouble();
+                    HpBiosWmiClient.TestDoubleEnabled = true;
+                    HpBiosWmiClient.TestDoubleResponder = delegate(string call)
+                    {
+                        HardwareOpResult r = HardwareOpResult.Ok("[替身] " + call, true);
+                        if (call == "GM1A") { r.ThermalModeFellBack = true; r.AppliedThermalModeByte = (byte)ThermalMode.Balanced_L2; }
+                        return r;
+                    };
+                    coord.RehearseFanRelease(true);
+                    Assert(!HpBiosWmiClient.TestDoubleCalled("GM29"), "固件回退 L2 时不得补写高功耗墙");
+                }
+            }
+            finally { HpBiosWmiClient.ResetTestDouble(); }
+        }
+
+        private static void TestPowerReadbackCache()
+        {
+            var cache = new PowerReadbackCache();
+            Assert(cache.Get(0) == null, "从未读取成功时不得给出数值");
+            cache.Store(true, new HpWmiPowerReadback { RtmpC = 61 }, 1000);
+            cache.Store(false, null, 4000);
+            Assert(cache.NeedsRetry && cache.Get(4000) != null && cache.Get(4000).RtmpC == 61, "单次失败应沿用有效值并立即重试");
+            Assert(cache.Get(1000 + PowerReadbackCache.MaxAgeMs) != null && cache.Get(1001 + PowerReadbackCache.MaxAgeMs) == null, "过期读数必须失效");
+            cache.Store(true, new HpWmiPowerReadback { RtmpC = 58 }, 9000);
+            Assert(!cache.NeedsRetry && cache.Get(9000).RtmpC == 58, "恢复后应使用新读数");
+        }
+
+        private static void TestGraphicsModePending()
+        {
+            AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+            using (var coord = new HardwareCoordinator(cfg, true, true))
+            {
+                GraphicsMode active = coord.ActiveGraphicsMode;
+                coord.RecordGraphicsModeWrite(GraphicsMode.UmaOnly);
+                Assert(coord.ActiveGraphicsMode == active && coord.PendingGraphicsMode == GraphicsMode.UmaOnly, "重启前不得切换生效模式");
+                coord.RecordGraphicsModeWrite(active);
+                Assert(coord.PendingGraphicsMode == null, "改回当前模式后应清除待生效项");
+            }
+        }
+
+        private static void TestGpuSensorGrace()
+        {
+            var s = new TelemetrySnapshot { CpuTempC = 60, GpuAvailable = false, CurrentGraphicsMode = GraphicsMode.Discrete,
+                IsAdministrator = true, IsSimulationMode = false, Timestamp = DateTime.Now };
+            int limit = HardwareCoordinator.GpuSensorGraceCycles;
+            Assert(!HardwareCoordinator.ValidPreflight(s, 2000, 2000), "独显失联仍不得通过常规校验");
+            Assert(HardwareCoordinator.CanWaitForGpuSensor(s, 2000, 2000, true, limit), "BIOS 控扇时应限时等待独显恢复");
+            Assert(!HardwareCoordinator.CanWaitForGpuSensor(s, 2000, 2000, true, limit + 1), "等待必须有上限");
+            Assert(!HardwareCoordinator.CanWaitForGpuSensor(s, 2000, 2000, false, 1), "软件控扇时不得等待");
+            Assert(!HardwareCoordinator.CanWaitForGpuSensor(s, -1, 2000, true, 1), "风扇读数无效时不得等待");
+            s.CpuTempC = 0;
+            Assert(!HardwareCoordinator.CanWaitForGpuSensor(s, 2000, 2000, true, 1), "CPU 温度无效时不得等待");
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+
+        private static void TestOverlappedTransfer()
+        {
+            string name = "AXION.SelfTest." + Guid.NewGuid().ToString("N");
+            using (var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096))
+            // 与 HID 通道一样使用裸句柄；.NET 管道客户端会把句柄绑定到线程池完成端口，不能混用
+            using (var client = CreateFileW(@"\\.\pipe\" + name, 0xC0000000, 0, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero))
+            {
+                Assert(!client.IsInvalid, "无法打开测试管道");
+                server.WaitForConnection();
+                IntPtr h = client.DangerousGetHandle();
+
+                // 挂起期间强制压缩 GC；取消后的缓冲区不得再被写入
+                byte[] stale = new byte[64];
+                Task<int> pending = Task.Run(() => DojoKeyboardHidClient.OverlappedTransfer(h, stale, false, 200));
+                while (!pending.IsCompleted) { GC.Collect(); System.Threading.Thread.Sleep(5); }
+                Assert(pending.Result == 0, "超时读取应返回 0");
+
+                byte[] msg = new byte[] { 1, 2, 3, 4 };
+                server.Write(msg, 0, msg.Length);
+                byte[] fresh = new byte[64];
+                Assert(DojoKeyboardHidClient.OverlappedTransfer(h, fresh, false, 1000) == 4 && fresh[0] == 1 && fresh[3] == 4, "取消后的下一次读取应收到完整数据");
+                Assert(Array.TrueForAll(stale, b => b == 0), "已取消的缓冲区被写入");
+
+                Assert(DojoKeyboardHidClient.OverlappedTransfer(h, msg, true, 1000) == 4, "写入长度错误");
+                byte[] echo = new byte[4];
+                Assert(server.Read(echo, 0, 4) == 4 && echo[2] == 3, "写入内容错误");
+            }
+        }
+
+        private static void TestWmiReconnect()
+        {
+            using (var client = new HpBiosWmiClient())
+            {
+                // 放入一个空对象使调用必然抛出异常，不会到达任何 BIOS 方法
+                FieldInfo instance = typeof(HpBiosWmiClient).GetField("_instance", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo scope = typeof(HpBiosWmiClient).GetField("_scope", BindingFlags.Instance | BindingFlags.NonPublic);
+                instance.SetValue(client, new System.Management.ManagementObject());
+                scope.SetValue(client, new System.Management.ManagementScope(@"\\.\root\axion_selftest_missing"));
+                int fans; bool ocp, otp;
+                Assert(!client.TryGetFanCountAndProtection(out fans, out ocp, out otp), "失效连接上的调用不应成功");
+                Assert(instance.GetValue(client) == null && scope.GetValue(client) == null, "调用异常后必须丢弃旧连接以便重建");
+            }
         }
 
         // P0-3 回归守卫：除尘停止命令连续失败时必须计数，且协调器必须中止会话，

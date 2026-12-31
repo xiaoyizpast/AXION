@@ -76,6 +76,9 @@ namespace AXION.Hardware
         private IntPtr _device = IntPtr.Zero;
         private string _gpuName = HardwareConstants.GpuModelHint;
         private uint _clockOffsetStructVersion;
+        private DateTime _nextReconnectUtc = DateTime.MinValue;
+        private bool _initFailureLogged;
+        private const double ReconnectIntervalSec = 5;
 
         public ChannelCircuitBreaker Breaker { get { return _breaker; } }
         public bool IsAvailable { get { lock (_lock) { return _inited && _device != IntPtr.Zero; } } }
@@ -88,36 +91,81 @@ namespace AXION.Hardware
                 try
                 {
                     _clockOffsetStructVersion = (uint)(Marshal.SizeOf(typeof(NvmlClockOffset)) | (1 << 24));
+                    CloseSession();
                     int rc = nvmlInit_v2();
                     if (rc != NVML_SUCCESS)
-                    {
-                        AppLogger.Warn("NVML", "nvmlInit_v2 失败，可能处于纯核显模式或无 NVIDIA 驱动", "rc=" + rc);
-                        return false;
-                    }
+                        return InitFailed("nvmlInit_v2 失败，可能处于纯核显模式或无 NVIDIA 驱动", "rc=" + rc);
                     _inited = true;
                     uint count;
-                    if (nvmlDeviceGetCount_v2(out count) != NVML_SUCCESS || count == 0)
-                    {
-                        AppLogger.Warn("NVML", "未检测到可用 NVIDIA 独显");
-                        return false;
-                    }
-                    if (nvmlDeviceGetHandleByIndex_v2(0, out _device) != NVML_SUCCESS || _device == IntPtr.Zero)
-                        return false;
+                    rc = nvmlDeviceGetCount_v2(out count);
+                    if (rc != NVML_SUCCESS || count == 0)
+                        return InitFailed("未检测到可用 NVIDIA 独显", "rc=" + rc);
+                    rc = nvmlDeviceGetHandleByIndex_v2(0, out _device);
+                    if (rc != NVML_SUCCESS || _device == IntPtr.Zero)
+                        return InitFailed("无法打开 NVIDIA 独显", "rc=" + rc);
 
                     StringBuilder sb = new StringBuilder(128);
                     if (nvmlDeviceGetName(_device, sb, (uint)sb.Capacity) == NVML_SUCCESS)
                         _gpuName = sb.ToString();
 
                     _breaker.RecordSuccess();
+                    _initFailureLogged = false;
                     AppLogger.Info("NVML", "NVML 初始化成功: " + _gpuName);
                     return true;
                 }
                 catch (Exception ex)
                 {
-                    AppLogger.Warn("NVML", "NVML 初始化异常", ex.Message);
-                    return false;
+                    return InitFailed("NVML 初始化异常", ex.Message);
                 }
             }
+        }
+
+        // 同一次失联只记一条日志，避免纯核显模式下每次重试都写盘
+        private bool InitFailed(string message, string detail)
+        {
+            CloseSession();
+            if (!_initFailureLogged) AppLogger.Warn("NVML", message, detail);
+            _initFailureLogged = true;
+            return false;
+        }
+
+        private void CloseSession()
+        {
+            if (_inited) { try { nvmlShutdown(); } catch { } }
+            _inited = false;
+            _device = IntPtr.Zero;
+        }
+
+        private bool EnsureDevice()
+        {
+            if (_device != IntPtr.Zero) return true;
+            if (DateTime.UtcNow < _nextReconnectUtc) return false;
+            if (Initialize()) return true;
+            _nextReconnectUtc = DateTime.UtcNow.AddSeconds(ReconnectIntervalSec);
+            return false;
+        }
+
+        /// <summary>
+        /// 温度是温控必需项：读不到就不能报告“独显可用”。驱动更新或 GPU 重置会使旧句柄失效，立即重建一次再读。
+        /// </summary>
+        private bool TryReadTemperature(out uint temp)
+        {
+            temp = 0;
+            if (!EnsureDevice()) return false;
+            int rc = nvmlDeviceGetTemperature(_device, 0, out temp);
+            if (rc == NVML_SUCCESS && temp > 0) return true;
+
+            AppLogger.Warn("NVML", "独显温度读取失败，正在重建 NVML 会话", "rc=" + rc);
+            CloseSession();
+            if (EnsureDevice())
+            {
+                rc = nvmlDeviceGetTemperature(_device, 0, out temp);
+                if (rc == NVML_SUCCESS && temp > 0) return true;
+                CloseSession();
+                _nextReconnectUtc = DateTime.UtcNow.AddSeconds(ReconnectIntervalSec);
+            }
+            _breaker.RecordFailure("nvmlDeviceGetTemperature rc=" + rc);
+            return false;
         }
 
         public bool TryReadTelemetry(out NvmlGpuTelemetry t)
@@ -128,13 +176,14 @@ namespace AXION.Hardware
 
             lock (_lock)
             {
-                if (_device == IntPtr.Zero && !Initialize()) return false;
                 try
                 {
                     uint temp, mw, enf, defL, minL, maxL, grClk, memClk, ps;
+                    if (!TryReadTemperature(out temp)) return false;
+                    t.TempC = (int)temp;
+                    t.Name = _gpuName;
                     NvmlUtilization util;
 
-                    if (nvmlDeviceGetTemperature(_device, 0, out temp) == NVML_SUCCESS) t.TempC = (int)temp;
                     if (nvmlDeviceGetPowerUsage(_device, out mw) == NVML_SUCCESS) t.PowerWatts = Math.Round(mw / 1000.0, 1);
                     if (nvmlDeviceGetEnforcedPowerLimit(_device, out enf) == NVML_SUCCESS) t.EnforcedLimitW = (int)Math.Round(enf / 1000.0);
                     if (nvmlDeviceGetPowerManagementDefaultLimit(_device, out defL) == NVML_SUCCESS) t.DefaultLimitW = (int)Math.Round(defL / 1000.0);
@@ -271,12 +320,7 @@ namespace AXION.Hardware
         {
             lock (_lock)
             {
-                if (_inited)
-                {
-                    try { nvmlShutdown(); } catch { }
-                    _inited = false;
-                    _device = IntPtr.Zero;
-                }
+                CloseSession();
             }
         }
     }

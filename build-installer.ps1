@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('1.5.0')][string]$Version = '1.5.0'
+    [ValidateSet('1.5.1')][string]$Version = '1.5.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +49,7 @@ $argsList = @(
     '/reference:System.Windows.Forms.dll',
     "/out:$setupExe",
     (Join-Path $root 'VersionInfo.cs'),
+    (Join-Path $root 'Services\AutoStartTask.cs'),
     $setupSrc
 )
 

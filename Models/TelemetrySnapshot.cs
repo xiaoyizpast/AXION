@@ -82,6 +82,8 @@ namespace AXION.Models
 
         // 显卡与电源/电池
         public GraphicsMode CurrentGraphicsMode { get; set; }
+        /// <summary>已写入 BIOS、重启后才生效的显卡模式；没有待生效项时为 null。</summary>
+        public GraphicsMode? PendingGraphicsMode { get; set; }
         public int BatteryPercent { get; set; }
         public bool PowerOnline { get; set; }
         public bool BatteryCharging { get; set; }

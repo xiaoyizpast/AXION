@@ -273,7 +273,9 @@ namespace AXION.UI.Pages
                 ? string.Format("{0}  ·  {1}°C  ·  {2:F1}W / 当前上限 {3}W{4}  ·  核心 {5} MHz ({6:+#;-#;0})  ·  显存 {7} MHz ({8:+#;-#;0})",
                     s.GpuName, s.GpuTempC, s.GpuPowerWatts, s.GpuEnforcedLimitW, tgpRange, s.GpuCoreClockMhz, s.GpuCoreOffsetMhz, s.GpuMemClockMhz, s.GpuMemOffsetMhz)
                 : "独显休眠或纯核显模式";
-            _muxLiveText.Text = "当前：" + HardwareConstants.GetGraphicsModeDisplayName(s.CurrentGraphicsMode) + " · 切换需重启生效";
+            _muxLiveText.Text = "当前：" + HardwareConstants.GetGraphicsModeDisplayName(s.CurrentGraphicsMode) + (s.PendingGraphicsMode.HasValue
+                ? " · 已写入 " + HardwareConstants.GetGraphicsModeDisplayName(s.PendingGraphicsMode.Value) + "，重启电脑后生效"
+                : " · 切换需重启生效");
             _batHealthText.Text = string.Format("BIOS 设置：{0}   |   EC 0x51.1 (EBHM) = {1}",
                 s.BatteryHealthManagerValue, s.EbhmBatteryHealthBit ? "1 (养护激活)" : "0 (标准满充)");
             double pct = s.BatteryDesignCapMwh > 0 ? (100.0 * s.BatteryFullCapMwh / s.BatteryDesignCapMwh) : 0;

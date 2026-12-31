@@ -207,16 +207,13 @@ namespace AXION.Hardware
                         }
                     }
                 }
-                catch (ManagementException mex)
-                {
-                    err = string.Format("WMI 异常 ({0}): {1}", mex.ErrorCode, mex.Message);
-                    DisposeInternal(); // 睡眠唤醒后自动重建连接
-                    _breaker.RecordFailure(err);
-                    return false;
-                }
                 catch (Exception ex)
                 {
-                    err = ex.Message;
+                    ManagementException mex = ex as ManagementException;
+                    err = mex != null ? string.Format("WMI 异常 ({0}): {1}", mex.ErrorCode, mex.Message)
+                        : ex.GetType().Name + ": " + ex.Message;
+                    // 睡眠唤醒、WMI 服务重启（COMException: RPC 不可用）等都会让旧连接永久失效，下次调用时重建
+                    DisposeInternal();
                     _breaker.RecordFailure(err);
                     return false;
                 }
