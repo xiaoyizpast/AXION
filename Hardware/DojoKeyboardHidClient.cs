@@ -354,29 +354,54 @@ namespace AXION.Hardware
 
         private int Transfer(byte[] buffer, bool write)
         {
-            using (ManualResetEvent completed = new ManualResetEvent(false))
+            return OverlappedTransfer(_handle, buffer, write, IoTimeoutMs);
+        }
+
+        /// <summary>
+        /// 重叠 I/O 期间内核会持续访问缓冲区与 OVERLAPPED：缓冲区必须固定，OVERLAPPED 放在非托管内存，
+        /// 且只有确认 I/O 已结束（完成或取消完毕）才能释放。
+        /// </summary>
+        internal static int OverlappedTransfer(IntPtr handle, byte[] buffer, bool write, int timeoutMs)
+        {
+            ManualResetEvent completed = new ManualResetEvent(false);
+            GCHandle pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            IntPtr ov = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeOverlapped)));
+            bool kernelDone = true;
+            try
             {
-                NativeOverlapped ov = new NativeOverlapped
-                {
-                    EventHandle = completed.SafeWaitHandle.DangerousGetHandle()
-                };
-                uint transferred;
+                Marshal.StructureToPtr(new NativeOverlapped { EventHandle = completed.SafeWaitHandle.DangerousGetHandle() }, ov, false);
                 bool started = write
-                    ? Native.WriteFile(_handle, buffer, (uint)buffer.Length, out transferred, ref ov)
-                    : Native.ReadFile(_handle, buffer, (uint)buffer.Length, out transferred, ref ov);
-                if (!started)
+                    ? Native.WriteFile(handle, pin.AddrOfPinnedObject(), (uint)buffer.Length, IntPtr.Zero, ov)
+                    : Native.ReadFile(handle, pin.AddrOfPinnedObject(), (uint)buffer.Length, IntPtr.Zero, ov);
+                if (!started && Marshal.GetLastWin32Error() != Native.ErrorIoPending) return 0;
+
+                if (!started && !completed.WaitOne(timeoutMs))
                 {
-                    if (Marshal.GetLastWin32Error() != Native.ErrorIoPending) return 0;
-                    if (!completed.WaitOne(IoTimeoutMs))
-                    {
-                        Native.CancelIo(_handle);
-                        return 0;
-                    }
-                    if (!Native.GetOverlappedResult(_handle, ref ov, out transferred, true)) return 0;
+                    Native.CancelIoEx(handle, ov);
+                    kernelDone = completed.WaitOne(CancelWaitMs);
+                    if (!kernelDone) return 0;
                 }
-                return (int)transferred;
+                uint transferred;
+                return Native.GetOverlappedResult(handle, ov, out transferred, false) ? (int)transferred : 0;
+            }
+            finally
+            {
+                // 驱动未在限期内结束取消时宁可泄漏这几十字节，也不能释放内核仍在使用的内存
+                if (kernelDone)
+                {
+                    pin.Free();
+                    Marshal.FreeHGlobal(ov);
+                    completed.Dispose();
+                }
+                else
+                {
+                    lock (_abandonedIo) _abandonedIo.Add(completed);
+                }
             }
         }
+
+        private const int CancelWaitMs = 1000;
+        private static readonly List<ManualResetEvent> _abandonedIo = new List<ManualResetEvent>();
 
         private static List<string> EnumerateHidPaths()
         {
@@ -504,12 +529,12 @@ namespace AXION.Hardware
             internal static extern IntPtr CreateFileW(string path, uint access, uint share, IntPtr sa,
                                                       uint disposition, uint flags, IntPtr template);
             [DllImport("kernel32.dll", SetLastError = true)]
-            internal static extern bool WriteFile(IntPtr h, byte[] b, uint len, out uint written, ref NativeOverlapped o);
+            internal static extern bool WriteFile(IntPtr h, IntPtr b, uint len, IntPtr written, IntPtr o);
             [DllImport("kernel32.dll", SetLastError = true)]
-            internal static extern bool ReadFile(IntPtr h, byte[] b, uint len, out uint read, ref NativeOverlapped o);
+            internal static extern bool ReadFile(IntPtr h, IntPtr b, uint len, IntPtr read, IntPtr o);
             [DllImport("kernel32.dll", SetLastError = true)]
-            internal static extern bool GetOverlappedResult(IntPtr h, ref NativeOverlapped o, out uint transferred, bool wait);
-            [DllImport("kernel32.dll")] internal static extern bool CancelIo(IntPtr h);
+            internal static extern bool GetOverlappedResult(IntPtr h, IntPtr o, out uint transferred, bool wait);
+            [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool CancelIoEx(IntPtr h, IntPtr o);
             [DllImport("kernel32.dll")] internal static extern bool CloseHandle(IntPtr h);
         }
     }

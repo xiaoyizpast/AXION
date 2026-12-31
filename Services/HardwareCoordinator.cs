@@ -30,6 +30,7 @@ namespace AXION.Services
         private bool _liveReady;
         private bool _guardFailed;
         private int _failedFanCycles;
+        private int _gpuLostCycles;
         // 固件拒绝目标档位并回退 L2 平衡后置位；置位期间禁止单独下发高功耗墙，直到档位写入成功。
         private bool _thermalFallbackLatched;
         private int _healthyCycles;
@@ -208,12 +209,15 @@ namespace AXION.Services
         private volatile EnvironmentConflictInfo _cachedEnv = new EnvironmentConflictInfo();
         private int _lowFreqRefreshBusy;
         private int _auxTickBusy;
+        // 本次开机实际生效的模式。写入新模式只记入 _pendingGfxMode，重启前不得改变温控与功耗判断。
         private GraphicsMode _cachedGfxMode = GraphicsMode.Discrete;
+        private GraphicsMode? _pendingGfxMode;
         private byte _cachedDState = 0;
         private byte _cachedGpst = 87;
         private bool _cachedCtgp = false;
         private bool _cachedPpab = false;
-        private HpWmiPowerReadback _cachedPowerReadback = new HpWmiPowerReadback();
+        private readonly PowerReadbackCache _powerReadback = new PowerReadbackCache();
+        private readonly System.Diagnostics.Stopwatch _sessionClock = System.Diagnostics.Stopwatch.StartNew();
         private int _cachedIrTempC = 0;
         private bool _cachedMaxFan = false;
         private int _cachedFanCpuRpm = 0;
@@ -335,7 +339,9 @@ namespace AXION.Services
                 {
                     AppLogger.Warn("GUARD",string.Format("实机预检未通过 · CPU {0}°C GPU {1}°C · {2} · 风扇 {3}/{4} RPM",
                         Latest.CpuTempC,Latest.GpuTempC,Latest.CurrentGraphicsMode,_freshCpu,_freshGpu));
-                    throw new InvalidOperationException("温度或双风扇读数无效，实机接管已取消。请检查传感器和 HP WMI。");
+                    throw new InvalidOperationException("温度或双风扇读数无效，实机接管已取消。请检查传感器和 HP WMI。" +
+                        (!Latest.GpuAvailable && Latest.CurrentGraphicsMode == GraphicsMode.Discrete
+                            ? "\n当前为独显直连但读不到独显；若刚切换过显卡模式，请先重启电脑。" : ""));
                 }
                 _guard=ThermalWatchdog.Start(false);
                 _wmi.SessionRevoked=delegate { return _guard.Tripped || (_disposed && _fanReleasedForRestart); };
@@ -448,12 +454,25 @@ namespace AXION.Services
             }
         }
 
+        // 独显直连时驱动更新/重置会让 NVML 短暂失联。仅当风扇已交还 BIOS、CPU 与风扇读数都有效时等待其恢复。
+        internal const int GpuSensorGraceCycles = 120;
+        internal static bool CanWaitForGpuSensor(TelemetrySnapshot s, int fanCpu, int fanGpu, bool firmwareOwnsFans, int lostCycles)
+        {
+            return firmwareOwnsFans && lostCycles <= GpuSensorGraceCycles && s != null && !s.GpuAvailable
+                && ValidPreflight(s, fanCpu, fanGpu, false);
+        }
+
         internal static bool ValidPreflight(TelemetrySnapshot s, int fanCpu, int fanGpu)
+        {
+            return ValidPreflight(s, fanCpu, fanGpu, true);
+        }
+
+        private static bool ValidPreflight(TelemetrySnapshot s, int fanCpu, int fanGpu, bool requireGpu)
         {
             if (s == null || s.IsSimulationMode || !s.IsAdministrator) return false;
             double age = (DateTime.Now-s.Timestamp).TotalSeconds;
             return age>=-1 && age<=5 && s.CpuTempC>0 && s.CpuTempC<130 &&
-                (s.GpuAvailable ? (s.GpuTempC>0 && s.GpuTempC<130) : s.CurrentGraphicsMode!=GraphicsMode.Discrete) &&
+                (s.GpuAvailable ? (s.GpuTempC>0 && s.GpuTempC<130) : (!requireGpu || s.CurrentGraphicsMode!=GraphicsMode.Discrete)) &&
                 fanCpu>=0 && fanGpu>=0 && fanCpu<12000 && fanGpu<12000;
         }
 
@@ -555,20 +574,33 @@ namespace AXION.Services
                     PollCore(true);
                     if (_guard!=null)
                     {
-                        if (!_fanAge.IsRunning || !FanSampleCurrent(_fanAge.ElapsedMilliseconds) ||
-                            !string.IsNullOrEmpty(_fanError) || !HardwareCoordinator.ValidPreflight(Latest,
-                            _freshCpu<0 ? Latest.FanCpuRpm : _freshCpu, _freshGpu<0 ? Latest.FanGpuRpm : _freshGpu))
+                        int fanCpu = _freshCpu<0 ? Latest.FanCpuRpm : _freshCpu;
+                        int fanGpu = _freshGpu<0 ? Latest.FanGpuRpm : _freshGpu;
+                        bool fansReadable = _fanAge.IsRunning && FanSampleCurrent(_fanAge.ElapsedMilliseconds) && string.IsNullOrEmpty(_fanError);
+                        if (!fansReadable || !ValidPreflight(Latest, fanCpu, fanGpu))
                         {
                             _healthyCycles=0;
-                            if (++_failedFanCycles>=3)
+                            if (fansReadable && CanWaitForGpuSensor(Latest, fanCpu, fanGpu, _lastFamcAuto && !_guard.OwnsFan, _gpuLostCycles + 1))
                             {
-                                AbortGuard("连续三个周期温度或风扇控制异常，已请求 BIOS 接管。");
+                                _failedFanCycles=0;
+                                if (++_gpuLostCycles==1)
+                                {
+                                    AppLogger.Warn("GUARD","独显直连下读不到独显温度，风扇已交还 BIOS，等待驱动恢复");
+                                    RaiseNotice("暂时读不到独显温度，风扇已交还 BIOS，正在等待驱动恢复",AlertSeverity.Warning);
+                                }
+                            }
+                            else if (++_failedFanCycles>=3)
+                            {
+                                AbortGuard(_gpuLostCycles>=GpuSensorGraceCycles
+                                    ? "独显温度超过两分钟不可用，已由 BIOS 接管。若刚更新显卡驱动，请重新启动 AXION。"
+                                    : "连续三个周期温度或风扇控制异常，已请求 BIOS 接管。");
                                 return;
                             }
                         }
                         else
                         {
                             _failedFanCycles=0;
+                            _gpuLostCycles=0;
                             if (++_healthyCycles==5)
                                 AppLogger.Audit("GUARD",string.Format("温控循环已验证 · CPU {0}°C GPU {1}°C · 双扇 {2}/{3} RPM · BIOS自动={4} · WinLock={5}",
                                     Latest.CpuTempC,Latest.GpuTempC,Latest.FanCpuRpm,Latest.FanGpuRpm,_lastFamcAuto,Latest.WinKeyLocked));
@@ -821,9 +853,6 @@ namespace AXION.Services
                     _wmi.TryGetFanCountAndProtection(out fc, out ocp, out otp);
                 }
 
-                HpWmiPowerReadback pr;
-                _cachedPowerReadback = _wmi.TryGetPowerLimits(out pr) ? pr : null;
-
                 HpWmiGpuPowerReadback gpr;
                 if (_wmi.TryGetGpuPowerState(out gpr))
                 {
@@ -833,18 +862,26 @@ namespace AXION.Services
                     _cachedGpst = gpr.Gpst;
                 }
             }
+            if (pollSlowWmi || _powerReadback.NeedsRetry)
+            {
+                HpWmiPowerReadback pr;
+                bool readOk = _wmi.TryGetPowerLimits(out pr);
+                _powerReadback.Store(readOk, pr, _sessionClock.ElapsedMilliseconds);
+            }
             snap.IrTempC = _cachedIrTempC;
             snap.MaxFanActive = _cachedMaxFan;
-            if (_cachedPowerReadback != null)
+            HpWmiPowerReadback power = _powerReadback.Get(_sessionClock.ElapsedMilliseconds);
+            if (power != null)
             {
-                snap.ThermalZoneTempC = _cachedPowerReadback.RtmpC;
-                snap.ActivePl1W = _cachedPowerReadback.OsplPl1W;
-                snap.ActivePl2W = _cachedPowerReadback.OsptPl2W;
-                snap.ActiveAtppW = _cachedPowerReadback.AtppW;
+                snap.ThermalZoneTempC = power.RtmpC;
+                snap.ActivePl1W = power.OsplPl1W;
+                snap.ActivePl2W = power.OsptPl2W;
+                snap.ActiveAtppW = power.AtppW;
             }
             snap.CtgpEnabled = _cachedCtgp;
             snap.PpabEnabled = _cachedPpab;
             snap.CurrentGraphicsMode = _cachedGfxMode;
+            snap.PendingGraphicsMode = _pendingGfxMode;
 
             // 3. 安全零冲突 CPU 温度通道：AMD Zen 5 SMN (PCI 0x00059800，零 EC 端口访问)，失败自动回退 ACPI RTMP
             int smnCpuTemp;
@@ -1129,7 +1166,8 @@ namespace AXION.Services
                     _lastModeWriteUtc = DateTime.UtcNow;
                 return HardwareOpResult.Ok("模拟风扇策略",true);
             }
-            if (eval.ShouldUseBiosAuto) return ReleaseFan();
+            // 温度读数失效时交还 BIOS，不在此刻补写高功耗墙；读数恢复后重新接管会一并补写。
+            if (eval.ShouldUseBiosAuto) return ReleaseFanAndRestorePower(profile, !_sensorHold);
             if (!GuardHealthy || _suspended) return HardwareOpResult.Fail("守护未就绪，已拒绝软件定速");
             _guard.Arm();
 
@@ -1186,23 +1224,65 @@ namespace AXION.Services
             if (ShouldRestorePowerAfterModeWrite(mode != null && mode.Success, Advanced, profile.Id))
             {
                 // 无论初次切出 BIOS 自动控扇、强冷还是 90s 租约续期，GM1A 都可能把固件 OSPL/NPCF 重置为默认 55W，必须立即补写回当前预设功耗墙！
-                bool umaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
-                if (!umaOnly)
-                    _wmi.SetGpuPowerPolicy(Advanced ? profile.GpuCtgp : true, profile.GpuPpab, _cachedDState, _cachedGpst);
-                bool applyTpp = !umaOnly && (!Advanced || profile.ThermalModeByte == (byte)ThermalMode.Performance_L7
-                    || profile.ThermalModeByte == (byte)ThermalMode.Unleashed_L8);
-                int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
-                _wmi.SetPowerLimits(Math.Max(pl1Min, profile.CpuPl1W - _irPl1ReductionW),
-                    profile.CpuPl2W, profile.TppW, applyTpp);
-                _forceWmiRefresh = true;
+                RestorePresetPower(profile);
             }
             if (!speed.Success) return speed;
             if (mode != null && !mode.Success) return mode;
             return keep;
         }
 
+        private void RestorePresetPower(PresetProfile profile)
+        {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            bool umaOnly = (_cachedGfxMode == GraphicsMode.UmaOnly);
+            if (!umaOnly)
+                _wmi.SetGpuPowerPolicy(Advanced ? profile.GpuCtgp : true, profile.GpuPpab, _cachedDState, _cachedGpst);
+            bool applyTpp = !umaOnly && (!Advanced || profile.ThermalModeByte == (byte)ThermalMode.Performance_L7
+                || profile.ThermalModeByte == (byte)ThermalMode.Unleashed_L8);
+            int pl1Min = bp != null ? bp.Pl1MinW : HardwareConstants.Pl1MinW;
+            _wmi.SetPowerLimits(Math.Max(pl1Min, profile.CpuPl1W - _irPl1ReductionW),
+                profile.CpuPl2W, profile.TppW, applyTpp);
+            _forceWmiRefresh = true;
+        }
+
+        /// <summary>
+        /// 会话内把风扇交还 BIOS（退出强冷、高温保护解除、切回自动）。交还动作本身会发 GM1A 并重置功耗墙，
+        /// 因此必须补写当前预设。休眠、退出与重启交接只需交还风扇，直接调用 ReleaseFan。
+        /// </summary>
+        private HardwareOpResult ReleaseFanAndRestorePower(PresetProfile profile, bool restorePower)
+        {
+            bool modeWritten;
+            HardwareOpResult released = ReleaseFan(out modeWritten);
+            if (released.Success && restorePower && !_thermalFallbackLatched
+                && ShouldRestorePowerAfterModeWrite(modeWritten, Advanced, profile.Id))
+            {
+                BoardProfile bp = BoardProfileRegistry.Active;
+                int settleMs = bp != null ? bp.PostModeSwitchDelayMs : 300;
+                if (settleMs > 0) Thread.Sleep(settleMs);
+                RestorePresetPower(profile);
+            }
+            return released;
+        }
+
+        /// <summary>仅供内置自检：在 WMI 测试替身打开时演练会话内交还风扇。</summary>
+        internal HardwareOpResult RehearseFanRelease(bool restorePower)
+        {
+            lock (_commands)
+            {
+                _lastFamcAuto = false;
+                return ReleaseFanAndRestorePower(_config.GetActivePreset(), restorePower);
+            }
+        }
+
         private HardwareOpResult ReleaseFan()
         {
+            bool modeWritten;
+            return ReleaseFan(out modeWritten);
+        }
+
+        private HardwareOpResult ReleaseFan(out bool modeWritten)
+        {
+            modeWritten = false;
             bool twoByteBoard = BoardProfileRegistry.Active != null && BoardProfileRegistry.Active.UseTwoByteThermalMode;
             if (twoByteBoard)
             {
@@ -1218,6 +1298,7 @@ namespace AXION.Services
             }
             HardwareOpResult automatic = _lastFamcAuto && (_guard==null || !_guard.OwnsFan) ? null :
                 _wmi.SetThermalMode((ThermalMode)_lastAppliedHpcmByte, true);
+            modeWritten = automatic != null && automatic.Success;
             if (automatic != null)
             {
                 if (automatic.ThermalModeFellBack)
@@ -2119,9 +2200,16 @@ namespace AXION.Services
                         HardwareConstants.GetGraphicsModeDisplayName(target)), true);
                 }
                 HardwareOpResult res = _wmi.SetGraphicsMode(target);
-                if (res.Success) _cachedGfxMode = target;
+                if (res.Success) RecordGraphicsModeWrite(target);
                 return res;
             }
+        }
+
+        internal GraphicsMode ActiveGraphicsMode { get { return _cachedGfxMode; } }
+        internal GraphicsMode? PendingGraphicsMode { get { return _pendingGfxMode; } }
+        internal void RecordGraphicsModeWrite(GraphicsMode target)
+        {
+            _pendingGfxMode = target == _cachedGfxMode ? (GraphicsMode?)null : target;
         }
 
         public HardwareOpResult ApplyLighting()

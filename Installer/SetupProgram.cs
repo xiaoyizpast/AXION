@@ -613,13 +613,19 @@ namespace AXIONSetup
                     k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
                 }
 
+                string taskNote = "";
                 if (_chkAutoStart.IsChecked == true)
                 {
                     _statusText.Text = "正在创建 AXION 登录任务...";
                     _progress.Value = 85;
-                    string taskArgs = string.Format("/Create /TN {0} /TR \"\\\"{1}\\\" --tray --unlock-live\" /SC ONLOGON /RL HIGHEST /F",
-                        SetupProgram.AutoStartTaskName, mainExe);
-                    if (SetupProgram.RunHidden("schtasks.exe", taskArgs)!=0) throw new IOException("文件已部署，但创建计划任务失败。");
+                    try { AXION.Services.AutoStartTask.Create(mainExe); }
+                    catch (Exception ex) { throw new IOException("文件已部署，但创建计划任务失败。" + ex.Message, ex); }
+                }
+                else
+                {
+                    // 旧版创建的任务会在拔电时强制结束 AXION，升级时就地修复；失败不影响已完成的部署
+                    try { if (AXION.Services.AutoStartTask.RepairExisting()) taskNote = "• 已修复原有自启任务：拔电后不再被系统结束\n"; }
+                    catch (Exception ex) { taskNote = "• 原有自启任务未能修复，请在「设置与诊断」中重试：" + ex.Message + "\n"; }
                 }
 
                 _progress.Value = 100;
@@ -636,7 +642,7 @@ namespace AXIONSetup
 
                 MessageBox.Show(
                     "AXION v" + SetupProgram.AppVersion + " 安装完成！\n\n" +
-                    "• 安装路径：" + targetDir + "\n" +
+                    "• 安装路径：" + targetDir + "\n" + taskNote +
                     "• 控制面板/Windows 设置「已安装的应用」中随时可标准卸载\n" +
                     "• 安装目录的 docs 文件夹内包含使用说明。",
                     SetupProgram.AppName, MessageBoxButton.OK, MessageBoxImage.Information);

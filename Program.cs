@@ -76,6 +76,7 @@ namespace AXION
                 return ThermalWatchdog.Run(args);
             if (args.Length>0 && args[0].StartsWith("--guard",StringComparison.OrdinalIgnoreCase)) return 10;
             bool runSelfTest = false;
+            bool reportToStdout = false;
             bool rememberSim = false;
             bool forceSim = false;
             bool unlockLive = false;
@@ -89,6 +90,7 @@ namespace AXION
             {
                 string a = args[i].Trim().ToLowerInvariant();
                 if (a == "--selftest") runSelfTest = true;
+                else if (a == "--report-stdout") reportToStdout = true;
                 else if (a == "--sim" || a == "--simulation") forceSim = true;
                 else if (a == "--unlock-live" || a == "--live") unlockLive = true;
                 else if (a == "--remember-sim") { rememberSim=true; forceSim=true; }
@@ -120,13 +122,20 @@ namespace AXION
             if (runSelfTest)
             {
                 ConfigStore.SuppressDiskWrites = true;
-                AttachConsole(ATTACH_PARENT_PROCESS);
+                if (!reportToStdout) AttachConsole(ATTACH_PARENT_PROCESS);
                 string report;
                 bool ok = SelfTestRunner.RunAllInProcess(out report);
                 string uiNote;
                 bool uiOk = RunHeadlessUiSmokeTest(out uiNote);
                 string fullReport = report + "  [" + (uiOk ? "PASS" : "FAIL") + "] UI. WPF 主窗口、8 大页面与 3 大浮层实例化/渲染烟雾测试 — " + uiNote + Environment.NewLine;
 
+                if (reportToStdout)
+                {
+                    // 由实机会话拉起：报告以 UTF-8 走管道交回，不写安装目录
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(fullReport);
+                    using (Stream pipe = Console.OpenStandardOutput()) pipe.Write(bytes, 0, bytes.Length);
+                    return (ok && uiOk) ? 0 : 1;
+                }
                 try
                 {
                     string outPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest_report.txt");

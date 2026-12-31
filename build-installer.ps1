@@ -49,6 +49,7 @@ $argsList = @(
     '/reference:System.Windows.Forms.dll',
     "/out:$setupExe",
     (Join-Path $root 'VersionInfo.cs'),
+    (Join-Path $root 'Services\AutoStartTask.cs'),
     $setupSrc
 )
 
