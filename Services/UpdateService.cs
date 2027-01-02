@@ -80,7 +80,7 @@ namespace AXION.Services
                 if (v != null) return string.Format("{0}.{1}.{2}", v.Major, v.Minor, v.Build);
             }
             catch { }
-            return "1.5.4";
+            return "1.5.5";
         }
 
         public static bool IsInstalledCopy(string exePath)

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
@@ -132,6 +134,7 @@ namespace AXION.Tests
             RunTest(results, "44. 日志按天换文件，仅清理过期的 AXION 日志", TestLogRetention);
             RunTest(results, "45. 三风扇下发第三字节，热键调速遵守各机型转速范围", TestThirdFanAndStepLimits);
             RunTest(results, "46. Intel 功耗墙核对 CPU 寄存器，只压低并能准确恢复", TestIntelPowerLimitGuard);
+            RunTest(results, "47. 本地只读 HTTP API 拦截跨源/DNS重绑定并严格限定方法与白名单路由", TestLocalApiSecurity);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
@@ -1676,6 +1679,150 @@ namespace AXION.Tests
             finally
             {
                 BoardProfileRegistry.ResetToDefault();
+            }
+        }
+
+        private static string SendRawLocalHttpRequest(int port, string rawRequest)
+        {
+            using (TcpClient client = new TcpClient())
+            {
+                client.ReceiveTimeout = 5000;
+                client.SendTimeout = 5000;
+                client.Connect(IPAddress.Loopback, port);
+                using (NetworkStream stream = client.GetStream())
+                {
+                    byte[] reqBytes = Encoding.ASCII.GetBytes(rawRequest);
+                    stream.Write(reqBytes, 0, reqBytes.Length);
+                    stream.Flush();
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            ms.Write(buf, 0, n);
+                        }
+                        return Encoding.UTF8.GetString(ms.ToArray());
+                    }
+                }
+            }
+        }
+
+        private static void TestLocalApiSecurity()
+        {
+            string err;
+            // 1. 策略判定纯单元测试
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", null, null, null, 5055, out err) == 200 && err == null,
+                "本地脚本 GET /api/status 应放行");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/presets", "127.0.0.1:5055", null, null, null, 5055, out err) == 200 && err == null,
+                "本地脚本 GET /api/presets 应放行");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", null, "none", "navigate", 5055, out err) == 200,
+                "用户地址栏直接打开 /api/status 应放行");
+
+            // 跨源与子资源拦截
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", "http://127.0.0.1:5056", null, null, 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "带同机异端口 Origin 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", "https://evil.example", "cross-site", "cors", 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "带公网 Origin 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", "null", null, null, 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "带 Origin: null（file:// 或沙盒 iframe）必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", null, "same-site", null, 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "Sec-Fetch-Site: same-site 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", null, "cross-site", null, 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "Sec-Fetch-Site: cross-site 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", null, "same-origin", null, 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "Sec-Fetch-Site: same-origin 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", null, null, "no-cors", 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "Sec-Fetch-Mode: no-cors 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5055", null, null, "cors", 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "Sec-Fetch-Mode: cors 必须拒绝");
+
+            // DNS Rebinding / Host 校验
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "evil.example:5055", null, null, null, 5055, out err) == 403 && err == "invalid_host",
+                "非 127.0.0.1 Host 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "localhost:5055", null, null, null, 5055, out err) == 403 && err == "invalid_host",
+                "localhost Host 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "127.0.0.1:5056", null, null, null, 5055, out err) == 403 && err == "invalid_host",
+                "端口不匹配的 Host 必须拒绝");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/status", "", null, null, null, 5055, out err) == 403 && err == "invalid_host",
+                "空 Host 必须拒绝");
+
+            // 方法与路由白名单
+            Assert(LocalApiService.EvaluateRequestPolicy("POST", "/api/status", "127.0.0.1:5055", null, null, null, 5055, out err) == 405 && err == "method_not_allowed",
+                "POST 请求必须返回 405");
+            Assert(LocalApiService.EvaluateRequestPolicy("OPTIONS", "/api/status", "127.0.0.1:5055", null, null, null, 5055, out err) == 405 && err == "method_not_allowed",
+                "无 Origin 的 OPTIONS 请求必须返回 405");
+            Assert(LocalApiService.EvaluateRequestPolicy("OPTIONS", "/api/status", "127.0.0.1:5055", "https://evil.example", null, null, 5055, out err) == 403 && err == "cross_origin_forbidden",
+                "带 Origin 的 OPTIONS 预检必须返回 403");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/api/whatever", "127.0.0.1:5055", null, null, null, 5055, out err) == 404 && err == "not_found",
+                "未注册路径 /api/whatever 必须返回 404");
+            Assert(LocalApiService.EvaluateRequestPolicy("GET", "/", "127.0.0.1:5055", null, null, null, 5055, out err) == 404 && err == "not_found",
+                "根路径 / 必须返回 404");
+
+            // 2. 真实回环 HTTP 端到端验证（使用随机空闲端口避免并行冲突）
+            TelemetrySnapshot snap = new TelemetrySnapshot
+            {
+                IsSimulationMode = true,
+                CpuTempC = 55,
+                GpuName = "Test GPU",
+                ActiveGameProcess = "SecretGame.exe"
+            };
+            AppConfig cfg = new AppConfig();
+            using (LocalApiService api = new LocalApiService(delegate { return snap; }, delegate { return cfg; }))
+            {
+                int port = 0;
+                bool started = false;
+                for (int attempt = 0; attempt < 5 && !started; attempt++)
+                {
+                    TcpListener probe = new TcpListener(IPAddress.Loopback, 0);
+                    probe.Start();
+                    port = ((IPEndPoint)probe.LocalEndpoint).Port;
+                    probe.Stop();
+                    started = api.Start(port).Success;
+                }
+                Assert(started, "自检无法在回环空闲端口启动 LocalApiService");
+
+                string okStatus = SendRawLocalHttpRequest(port,
+                    string.Format("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\nConnection: close\r\n\r\n", port));
+                Assert(okStatus.StartsWith("HTTP/1.1 200", StringComparison.Ordinal)
+                    && okStatus.IndexOf("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase) < 0
+                    && okStatus.IndexOf("Cross-Origin-Resource-Policy: same-origin", StringComparison.OrdinalIgnoreCase) >= 0
+                    && okStatus.IndexOf("X-Content-Type-Options: nosniff", StringComparison.OrdinalIgnoreCase) >= 0
+                    && okStatus.IndexOf("Cache-Control: no-store", StringComparison.OrdinalIgnoreCase) >= 0
+                    && okStatus.Contains("\"app\":\"AXION\""),
+                    "正常 GET /api/status 响应头或内容不符合加固要求");
+
+                string okPresets = SendRawLocalHttpRequest(port,
+                    string.Format("GET /api/presets HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\nConnection: close\r\n\r\n", port));
+                Assert(okPresets.StartsWith("HTTP/1.1 200", StringComparison.Ordinal)
+                    && okPresets.IndexOf("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase) < 0,
+                    "正常 GET /api/presets 应返回 200 且不含 CORS 通配头");
+
+                string blockedOrigin = SendRawLocalHttpRequest(port,
+                    string.Format("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\nOrigin: http://127.0.0.1:5056\r\nConnection: close\r\n\r\n", port));
+                Assert(blockedOrigin.StartsWith("HTTP/1.1 403", StringComparison.Ordinal)
+                    && blockedOrigin.IndexOf("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase) < 0
+                    && !blockedOrigin.Contains("SecretGame.exe") && !blockedOrigin.Contains("cpuTempC"),
+                    "带 Origin 跨源请求必须返回 403 且不得泄露遥测内容");
+
+                string blockedFetch = SendRawLocalHttpRequest(port,
+                    string.Format("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: no-cors\r\nConnection: close\r\n\r\n", port));
+                Assert(blockedFetch.StartsWith("HTTP/1.1 403", StringComparison.Ordinal)
+                    && !blockedFetch.Contains("SecretGame.exe"),
+                    "带 Sec-Fetch-Site/Mode 跨源请求必须返回 403 且不得泄露遥测内容");
+
+                string notFound = SendRawLocalHttpRequest(port,
+                    string.Format("GET /api/whatever HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\nConnection: close\r\n\r\n", port));
+                Assert(notFound.StartsWith("HTTP/1.1 404", StringComparison.Ordinal)
+                    && !notFound.Contains("SecretGame.exe") && !notFound.Contains("cpuTempC"),
+                    "未注册路径 /api/whatever 必须返回 404 且不得回落状态数据");
+
+                string methodNotAllowed = SendRawLocalHttpRequest(port,
+                    string.Format("POST /api/status HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", port));
+                Assert(methodNotAllowed.StartsWith("HTTP/1.1 405", StringComparison.Ordinal)
+                    && methodNotAllowed.IndexOf("Allow: GET", StringComparison.OrdinalIgnoreCase) >= 0
+                    && !methodNotAllowed.Contains("SecretGame.exe"),
+                    "POST /api/status 必须返回 405 并带 Allow: GET");
             }
         }
     }

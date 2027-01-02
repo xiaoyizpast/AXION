@@ -173,7 +173,7 @@ namespace AXION.UI.Pages
             apiRight.Children.Add(copyUrlBtn);
             apiRight.Children.Add(_httpApiToggle);
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE774", string.Format("本地只读 HTTP API (127.0.0.1:{0})", _coord.Config.HttpApiPort),
-                "向本机副屏监控、Rainmeter 或脚本提供实时 JSON 遥测 (/api/status 与 /api/presets)，绝不暴露公网", apiRight));
+                "向本机副屏监控、Rainmeter 或脚本提供实时 JSON 遥测 (/api/status 与 /api/presets)，仅限本机访问并拦截网页跨源读取", apiRight));
 
             if (_coord.IsSimulationMode)
             {
