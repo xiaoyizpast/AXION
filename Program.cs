@@ -111,6 +111,12 @@ namespace AXION
                 }
             }
 
+            if (runSelfTest && BoardProfileRegistry.IsSupportedBoard(simBoardId))
+            {
+                // 自检要重现真机行为：识别到该主板，而不是锁定该主板
+                AXION.Hardware.SystemTelemetryClient.OverrideBoardForSelfTest(simBoardId);
+                simBoardId = null;
+            }
             bool pinnedSimBoard = !string.IsNullOrEmpty(simBoardId) && BoardProfileRegistry.PinSimulatedBoard(simBoardId);
             if (pinnedSimBoard)
             {
