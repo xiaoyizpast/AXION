@@ -1380,7 +1380,7 @@ $hidKeyboards = @(Safe-Run {
     Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object {
         $_.PNPClass -in @("Keyboard", "HIDClass", "USB") -and (
             $_.Name -match '(?i)(keyboard|键盘|omen|victus|hyperx|backlight|lighting|light bar|rgb|ite|fourzone)' -or
-            $_.PNPDeviceID -match '(?i)(VID_103C|VID_03F0|VID_0951|VID_048D|VID_04F2|ACPI\\PNP03|ACPI\\HPIC)'
+            $_.PNPDeviceID -match '(?i)(VID_103C|VID_03F0|VID_0951|VID_048D|VID_04F2|VID_0D62|ACPI\\PNP03|ACPI\\HPIC)'
         )
     } | ForEach-Object {
         [ordered]@{

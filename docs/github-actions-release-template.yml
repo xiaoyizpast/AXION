@@ -21,17 +21,17 @@ jobs:
       - name: Prepare draft
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.5.1
-          name: AXION 1.5.1
+          tag_name: v1.5.2
+          name: AXION 1.5.2
           draft: true
           prerelease: false
           body: |
-            <!-- axion-boards: 8F06,8D41,8D3F,8E35 -->
+            <!-- axion-boards: 8F06,8D41,8D3F,8E35,8E9A -->
             <!-- axion-verified: 8F06 -->
-            <!-- axion-experimental: 8D41,8D3F,8E35 -->
-            支持主板档案：8F06（已验证）、8D41、8D3F 与 8E35（实验性）。实机操作前请阅读包内的风险说明与使用指南。
+            <!-- axion-experimental: 8D41,8D3F,8E35,8E9A -->
+            支持主板档案：8F06（已验证）、8D41、8D3F、8E35 与 8E9A（实验性）。实机操作前请阅读包内的风险说明与使用指南。
             发布版保留本机故障审计，Win 键锁默认关闭，温控守护随实机会话运行。
           files: |
-            dist/AXION-Setup-v1.5.1-x64.exe
-            dist/AXION-v1.5.1-Portable-x64.zip
+            dist/AXION-Setup-v1.5.2-x64.exe
+            dist/AXION-v1.5.2-Portable-x64.zip
             dist/SHA256SUMS.txt

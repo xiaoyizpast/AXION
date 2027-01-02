@@ -319,8 +319,10 @@ namespace AXION.UI.Pages
             string hint=!string.IsNullOrEmpty(s.LastErrorSummary) ? s.LastErrorSummary :
                 s.ThermalOverrideActive ? "高温保护" : _coord.IsBoostActive ? "强冷中，再次点击恢复" : "当前策略";
             string irHint=s.IrReductionW>0 ? string.Format("    ·    IR 临时限额 -{0}W", s.IrReductionW) : "";
-            _feedback.Text=string.Format("{0}    ·    目标  {1} / {2}    ·    实测  {3} / {4} RPM{5}",hint,
-                FormatRpm(s.TargetFanCpu100Rpm),FormatRpm(s.TargetFanGpu100Rpm),s.FanCpuRpm,s.FanGpuRpm,irHint);
+            string third=!BoardProfileRegistry.Active.HasThirdFan ? "" :
+                "    ·    第三扇  " + (s.FanThirdRpm<0 ? "读不到" : s.FanThirdRpm + " RPM");
+            _feedback.Text=string.Format("{0}    ·    目标  {1} / {2}    ·    实测  {3} / {4} RPM{5}{6}",hint,
+                FormatRpm(s.TargetFanCpu100Rpm),FormatRpm(s.TargetFanGpu100Rpm),s.FanCpuRpm,s.FanGpuRpm,third,irHint);
             _feedback.Foreground=(string.IsNullOrEmpty(s.LastErrorSummary) && s.IrReductionW==0)?UiFactory.TextSecondary:UiFactory.AccentAmber;
             _curveEditor.UpdateLivePoint(_editingGpuCurve ? s.GpuTempC : s.CpuTempC, _editingGpuCurve ? s.FanGpuRpm : s.FanCpuRpm);
 

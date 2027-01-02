@@ -52,6 +52,9 @@ namespace AXION.Services
         private readonly FanReadback _readback = new FanReadback();
         private int _freshCpu, _freshGpu;
         private int _suspendedTicks;
+        private int _resumeEpoch;
+        private volatile bool _resuming;
+        private volatile bool _sessionEnding;
         private readonly System.Diagnostics.Stopwatch _fanAge = new System.Diagnostics.Stopwatch();
         internal static bool FanSampleCurrent(long elapsedMs)
         {
@@ -222,6 +225,7 @@ namespace AXION.Services
         private bool _cachedMaxFan = false;
         private int _cachedFanCpuRpm = 0;
         private int _cachedFanGpuRpm = 0;
+        private int _cachedFanThirdRpm = 0;
         private byte _lastAppliedHpcmByte = (byte)ThermalMode.Balanced_L2;
         private bool _lastFamcAuto = true;
         private bool _forceWmiRefresh = true;
@@ -399,6 +403,10 @@ namespace AXION.Services
                 _guard.Pulse();
             }
 
+            // 上次在电池下退出、这次插着电启动：恢复拔电前的档位，避免一直停在节能。
+            if (!Advanced && _lastPowerOnline && !string.IsNullOrEmpty(_config.StandardPresetBeforeBattery))
+                ApplyStandardPowerPreset(true);
+
             // 启动 1 秒后台守护定时器
             _loopTimer = new Timer(OnLoopTimer, null, 1000, 1000);
         }
@@ -541,6 +549,18 @@ namespace AXION.Services
             }
         }
 
+        /// <summary>收到关机/注销通知时立即调用（不取锁），之后守护进程先退出不算故障。</summary>
+        internal void NotifySessionEnding() { _sessionEnding=true; }
+        private bool _endingReleased;
+
+        private static class NativeShutdown
+        {
+            private const int SM_SHUTTINGDOWN=0x2000;
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            private static extern int GetSystemMetrics(int index);
+            internal static bool InProgress { get { return GetSystemMetrics(SM_SHUTTINGDOWN)!=0; } }
+        }
+
         private void AbortGuard(string reason)
         {
             if (_guardFailed || _disposed) return;
@@ -564,10 +584,24 @@ namespace AXION.Services
                 lock (_commands)
                 {
                     if (_disposed || _guardFailed) return;
-                    if (_liveReady && !GuardHealthy) { AbortGuard("守护进程离线或温控心跳超时，已停止软件控制。"); return; }
+                    if (_liveReady && !GuardHealthy)
+                    {
+                        // 关机/注销时 Windows 可能先结束守护进程：属正常收尾，不报错、不弹窗。
+                        if (_sessionEnding || NativeShutdown.InProgress)
+                        {
+                            if (!_endingReleased)
+                            {
+                                _endingReleased=true;
+                                AppLogger.Info("GUARD","系统正在关机或注销，守护进程已先退出，正在把风扇交还 BIOS");
+                                if (!ReleaseFan().Success) AppLogger.Warn("GUARD","关机时未能确认风扇已交还 BIOS");
+                            }
+                            return;
+                        }
+                        AbortGuard("守护进程离线或温控心跳超时，已停止软件控制。"); return;
+                    }
                     if (_suspended)
                     {
-                        if (++_suspendedTicks>=10) AbortGuard("未收到有效唤醒通知，已暂停软件控制。");
+                        if (++_suspendedTicks>=(_resuming ? ResumeTickLimit : 10)) AbortGuard("未收到有效唤醒通知，已暂停软件控制。");
                         else if (_guard!=null) _guard.Pulse();
                         return;
                     }
@@ -836,9 +870,14 @@ namespace AXION.Services
                 if (_wmi.TryGetFanRpm(0, out rpm0)) _cachedFanCpuRpm = _freshCpu = rpm0;
                 if (_wmi.TryGetFanRpm(1, out rpm1)) _cachedFanGpuRpm = _freshGpu = rpm1;
                 if (_freshCpu>=0 && _freshGpu>=0 && _freshCpu<12000 && _freshGpu<12000) _fanAge.Restart();
+                // 第三风扇只供显示，读不到不影响主风扇的健康判断
+                int rpm2;
+                if (BoardProfileRegistry.Active.HasThirdFan)
+                    _cachedFanThirdRpm = _wmi.TryGetFanRpm(2, out rpm2) && rpm2 < 12000 ? rpm2 : -1;
             }
             snap.FanCpuRpm = _cachedFanCpuRpm;
             snap.FanGpuRpm = _cachedFanGpuRpm;
+            snap.FanThirdRpm = _cachedFanThirdRpm;
 
             if (pollSlowWmi)
             {
@@ -991,6 +1030,7 @@ namespace AXION.Services
                 int baseG = _simFanGpu100 == 0 ? (snap.GpuTempC > 52 ? 2300 : 0) : _simFanGpu100 * 100;
                 snap.FanCpuRpm = Math.Max(0, baseC + (baseC > 0 ? (int)(wave * 24) : 0));
                 snap.FanGpuRpm = Math.Max(0, baseG + (baseG > 0 ? (int)(wave2 * 24) : 0));
+                snap.FanThirdRpm = bp != null ? bp.ResolveThirdFan100Rpm(_simFanCpu100, _simFanGpu100) * 100 : 0;
             }
             snap.EbhmBatteryHealthBit = _simBhmOn;
             snap.BatteryHealthManagerValue = _simBhmOn ? HpBiosSettingsClient.ValueBhmOn : HpBiosSettingsClient.ValueBhmOff;
@@ -1075,8 +1115,7 @@ namespace AXION.Services
 
             bool irCheckDue = (DateTime.UtcNow - _lastIrCheck).TotalSeconds >= 30
                 || (!_config.IrPl1ProtectionEnabled && _irPl1ReductionW > 0);
-            bool irAllowed = Advanced || string.Equals(active.Id, "unleashed", StringComparison.OrdinalIgnoreCase);
-            if (irAllowed && irCheckDue)
+            if (irCheckDue && MayAdjustIrLimit(Advanced, active.Id, _thermalFallbackLatched))
             {
                 _lastIrCheck = DateTime.UtcNow;
                 int prev = _irPl1ReductionW;
@@ -1106,6 +1145,12 @@ namespace AXION.Services
                     }
                 }
             }
+        }
+
+        // 固件已回退 L2 平衡时，预设里的功耗墙高于实际档位；此时“降功耗”反而会写高，必须跳过。
+        internal static bool MayAdjustIrLimit(bool advanced, string presetId, bool fallbackLatched)
+        {
+            return !fallbackLatched && (advanced || string.Equals(presetId, "unleashed", StringComparison.OrdinalIgnoreCase));
         }
 
         internal static int NextReduction(int current, int ir, AppConfig cfg)
@@ -1376,6 +1421,15 @@ namespace AXION.Services
         }
 
         public void QueuePreset(string id) { QueueCommand(delegate { return ApplyPreset(id); }); }
+        public void QueueDeletePreset(string id)
+        {
+            QueueCommand(delegate
+            {
+                HardwareOpResult r = DeleteCustomPreset(id);
+                if (r.Success) RaiseNotice(r.UserMessage, AlertSeverity.Success);
+                return r;
+            });
+        }
         public void QueueQuickAction(string key) { QueueCommand(delegate { return ExecuteQuickAction(key); }); }
         private void QueueCommand(Func<HardwareOpResult> action)
         {
@@ -1401,6 +1455,8 @@ namespace AXION.Services
         }
 
         // ─── 原子化预设切换（严格遵循 8F06 GM1A -> 300ms -> GM22 + GM29 三步联动） ───
+        internal static bool NeedsCppcWrite(bool limitEnabled, bool msrReady) { return limitEnabled || msrReady; }
+
         public HardwareOpResult ApplyPreset(string presetId)
         {
             return ApplyPreset(presetId, null);
@@ -1507,7 +1563,9 @@ namespace AXION.Services
                 if (!r3.Success) warnings.Add("功耗墙: " + r3.UserMessage);
 
                 // 步骤 4：AMD CPPC 限频（Intel 平台自动跳过）
-                if (BoardProfileRegistry.Active == null || BoardProfileRegistry.Active.SupportsAmdCppc)
+                // 没装 PawnIO 且预设没开限频时无需写入，也不算“部分生效”。
+                if ((BoardProfileRegistry.Active == null || BoardProfileRegistry.Active.SupportsAmdCppc)
+                    && NeedsCppcWrite(p.CppcLimitEnabled, _pawnIo.MsrReady))
                 {
                     int targetMax = p.CppcLimitEnabled ? p.CppcMaxPerf : HardwareConstants.CppcHighestPerf;
                     int targetMin = p.CppcLimitEnabled ? p.CppcMinPerf : HardwareConstants.CppcLowestPerf;
@@ -1936,14 +1994,16 @@ namespace AXION.Services
 
                 string removedName = target.Name;
                 bool wasActive = string.Equals(_config.ActivePresetId, target.Id, StringComparison.OrdinalIgnoreCase);
-                _config.Presets.Remove(target);
-
                 if (wasActive)
                 {
-                    PresetProfile fallback = _config.FindPreset("balanced") ?? _config.FindPreset("office") ?? _config.GetActivePreset();
-                    _config.ActivePresetId = fallback.Id;
-                    if (IsSimulationMode) SyncSimFromActivePreset();
+                    // 先让硬件真正切到内置预设，再删除；切换没成功就保留原预设。
+                    PresetProfile fallback = _config.FindPreset("balanced") ?? _config.FindPreset("office");
+                    if (fallback == null) return HardwareOpResult.Fail("没有可用的内置预设，未删除");
+                    HardwareOpResult switched = ApplyPreset(fallback.Id);
+                    if (!string.Equals(_config.ActivePresetId, fallback.Id, StringComparison.OrdinalIgnoreCase))
+                        return HardwareOpResult.Fail("未删除：无法先切换到「" + fallback.Name + "」。" + switched.UserMessage);
                 }
+                _config.Presets.Remove(target);
                 if (string.Equals(_config.AcPresetId, presetId, StringComparison.OrdinalIgnoreCase)) _config.AcPresetId = "balanced";
                 if (string.Equals(_config.BatteryPresetId, presetId, StringComparison.OrdinalIgnoreCase)) _config.BatteryPresetId = "eco";
                 if (_config.Automation != null)
@@ -2009,16 +2069,18 @@ namespace AXION.Services
         {
             TelemetrySnapshot s = Latest;
             PresetProfile p = _config.GetActivePreset();
-            int baseCpu = ((FanControlMode)p.FanModeInt == FanControlMode.ManualFixed && p.ManualFanCpu100Rpm >= HardwareConstants.FanMinNonZero100Rpm)
+            BoardProfile bp = BoardProfileRegistry.Active;
+            int min = bp.FanMinNonZero100Rpm;
+            int baseCpu = ((FanControlMode)p.FanModeInt == FanControlMode.ManualFixed && p.ManualFanCpu100Rpm >= min)
                 ? p.ManualFanCpu100Rpm
-                : Math.Max(HardwareConstants.FanMinNonZero100Rpm, (int)Math.Round((s != null ? s.FanCpuRpm : 2400) / 100.0));
-            int baseGpu = ((FanControlMode)p.FanModeInt == FanControlMode.ManualFixed && p.ManualFanGpu100Rpm >= HardwareConstants.FanMinNonZero100Rpm)
+                : Math.Max(min, (int)Math.Round((s != null ? s.FanCpuRpm : 2400) / 100.0));
+            int baseGpu = ((FanControlMode)p.FanModeInt == FanControlMode.ManualFixed && p.ManualFanGpu100Rpm >= min)
                 ? p.ManualFanGpu100Rpm
-                : Math.Max(HardwareConstants.FanMinNonZero100Rpm, (int)Math.Round((s != null ? s.FanGpuRpm : 2400) / 100.0));
+                : Math.Max(min, (int)Math.Round((s != null ? s.FanGpuRpm : 2400) / 100.0));
 
-            if (_boost) baseCpu = baseGpu = 50;
-            int nextCpu = Math.Max(HardwareConstants.FanMinNonZero100Rpm, Math.Min(HardwareConstants.FanMaxSafe100Rpm, baseCpu + delta100Rpm));
-            int nextGpu = Math.Max(HardwareConstants.FanMinNonZero100Rpm, Math.Min(HardwareConstants.FanMaxSafe100Rpm, baseGpu + delta100Rpm));
+            if (_boost) baseCpu = baseGpu = bp.FanBoostTarget100Rpm;
+            int nextCpu = Math.Max(min, Math.Min(bp.FanMaxSafe100Rpm, baseCpu + delta100Rpm));
+            int nextGpu = Math.Max(min, Math.Min(bp.FanMaxSafe100Rpm, baseGpu + delta100Rpm));
 
             HardwareOpResult res = ApplyFanSettings(FanControlMode.ManualFixed, nextCpu, nextGpu);
             if (!res.Success) { RaiseNotice(res.UserMessage,AlertSeverity.Warning); return res; }
@@ -2342,6 +2404,34 @@ namespace AXION.Services
             }
         }
 
+        /// <summary>
+        /// 普通模式插拔电：拔电切到节能，插电恢复拔电前的档位。用户在电池下手动换过档位时不再干预。
+        /// 返回需要切换到的预设，无需切换时返回 null。
+        /// </summary>
+        internal static string ResolveStandardPowerPreset(AppConfig cfg, bool online)
+        {
+            string before = cfg.StandardPresetBeforeBattery;
+            bool eco = string.Equals(cfg.ActivePresetId, "eco", StringComparison.OrdinalIgnoreCase);
+            cfg.StandardPresetBeforeBattery = null;
+            if (!cfg.StandardAutoPowerSwitch) return null;
+            if (!online)
+            {
+                if (eco) return null;
+                cfg.StandardPresetBeforeBattery = cfg.ActivePresetId;
+                return "eco";
+            }
+            return eco && !string.IsNullOrEmpty(before) && cfg.FindPreset(before) != null ? before : null;
+        }
+
+        private void ApplyStandardPowerPreset(bool online)
+        {
+            string target = ResolveStandardPowerPreset(_config, online);
+            if (target == null) return;
+            AppLogger.Info("POWER", (online ? "已接入电源，恢复档位 -> " : "已切换电池，自动切到 -> ") + target);
+            HardwareOpResult r = ApplyPreset(target);
+            if (!r.Success) RaiseNotice(r.UserMessage, AlertSeverity.Warning);
+        }
+
         private void OnPowerDebounceElapsed(object state)
         {
             lock (_commands)
@@ -2357,7 +2447,11 @@ namespace AXION.Services
                         return;
                     }
                     _lastPowerOnline = bt.PowerOnline;
-                    if (!Advanced) return;
+                    if (!Advanced)
+                    {
+                        ApplyStandardPowerPreset(bt.PowerOnline);
+                        return;
+                    }
                     if (_config.Automation != null && _config.Automation.Enabled && _config.Automation.AutoAcBatterySwitch)
                     {
                         _automation.HandlePowerLineChanged(this, bt.PowerOnline);
@@ -2383,6 +2477,8 @@ namespace AXION.Services
             lock (_commands)
             {
                 if (_disposed || _guardFailed) return;
+                Interlocked.Increment(ref _resumeEpoch); // 又要休眠：作废仍在重试的唤醒流程
+                _resuming=false;
                 _suspendedTicks=0;
                 _suspended=true;
                 _lighting.StopAnimation();
@@ -2403,33 +2499,82 @@ namespace AXION.Services
         private void OnHooksResumed()
         {
             if (IsSimulationMode || _disposed) return;
+            int epoch=Interlocked.Increment(ref _resumeEpoch);
+            _resuming=true;
+            _suspendedTicks=0;
             _suspended=true;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                Thread.Sleep(2000);
+                string reason=RunResumeAttempts(TryResumeOnce, Thread.Sleep,
+                    delegate { return _disposed || _guardFailed || epoch!=Volatile.Read(ref _resumeEpoch); });
+                if (reason==null) return;
                 lock(_commands)
                 {
-                    if (_disposed || _guardFailed) return;
-                    try
-                    {
-                        if (!GuardHealthy || !IsSupportedBoard(_sys.ReadEnvironmentConflicts().BoardProduct) || !_wmi.Initialize())
-                        { AbortGuard("唤醒后主板或控制通道校验失败。"); return; }
-                        _forceWmiRefresh=true;
-                        PollCore(false);
-                        if (!ValidPreflight(Latest,_freshCpu,_freshGpu)) { AbortGuard("唤醒后测温或风扇读数不可用。"); return; }
-                        _lastSentFanCpu100=_lastSentFanGpu100=-1;
-                        _lastFamcAuto=true;
-                        _suspendedTicks=0;
-                        _suspended=false;
-                        _guard.Arm();
-                        PollCore(true);
-                        _guard.Pulse();
-                        if (_config.Lighting.Enabled && _config.Lighting.UseDojoAnimation)
-                            _lighting.Apply(_config.Lighting,false,Latest.WdlLightingEnabled);
-                    }
-                    catch(Exception ex) { AbortGuard("恢复温控失败。" + ex.Message); }
+                    if (_disposed || _guardFailed || epoch!=Volatile.Read(ref _resumeEpoch)) return;
+                    AbortGuard(reason);
                 }
             });
+        }
+
+        internal const int ResumeAttempts=6;
+        private const int ResumeDelayMs=2000;
+        private const int ResumeTickLimit=45;
+
+        /// <summary>
+        /// 唤醒后主板接口、独显驱动和传感器可能晚几秒才就绪，逐次重试；全部失败才返回原因。
+        /// 成功或已被取消（再次休眠、退出）时返回 null。
+        /// </summary>
+        internal static string RunResumeAttempts(Func<bool,string> attempt, Action<int> wait, Func<bool> cancelled)
+        {
+            string reason=null;
+            for (int i=1;i<=ResumeAttempts;i++)
+            {
+                wait(ResumeDelayMs);
+                if (cancelled()) return null;
+                reason=attempt(i==ResumeAttempts);
+                if (reason==null) return null;
+                AppLogger.Info("POWER",string.Format("唤醒恢复第 {0}/{1} 次未就绪：{2}",i,ResumeAttempts,reason));
+            }
+            return reason;
+        }
+
+        private string TryResumeOnce(bool last)
+        {
+            lock(_commands)
+            {
+                if (_disposed || _guardFailed || !_resuming) return null;
+                try
+                {
+                    if (!GuardHealthy) return "唤醒后守护进程不可用。";
+                    if (!IsSupportedBoard(_sys.ReadEnvironmentConflicts().BoardProduct) || !_wmi.Initialize())
+                        return "唤醒后主板或控制通道校验失败。";
+                    // 没收到休眠通知时风扇可能仍是手动转速：重试期间先交还 BIOS。
+                    if (_guard.OwnsFan) ReleaseFan();
+                    _forceWmiRefresh=true;
+                    PollCore(false);
+                    if (!ValidPreflight(Latest,_freshCpu,_freshGpu)
+                        && !(last && CanWaitForGpuSensor(Latest,_freshCpu,_freshGpu,!_guard.OwnsFan,1)))
+                        return "唤醒后测温或风扇读数不可用。";
+                    _lastSentFanCpu100=_lastSentFanGpu100=-1;
+                    _lastFamcAuto=true;
+                    _suspendedTicks=0;
+                    _resuming=false;
+                    _suspended=false;
+                    _guard.Arm();
+                    PollCore(true);
+                    _guard.Pulse();
+                    AppLogger.Audit("POWER","唤醒后温控已恢复");
+                    if (_config.Lighting.Enabled && _config.Lighting.UseDojoAnimation)
+                        _lighting.Apply(_config.Lighting,false,Latest.WdlLightingEnabled);
+                    return null;
+                }
+                catch(Exception ex)
+                {
+                    // 已恢复温控后的异常（如灯效）交给 1 秒循环处理，不再重试。
+                    if (!_resuming) { AppLogger.Warn("POWER","唤醒后部分功能恢复异常",ex.Message); return null; }
+                    return "恢复温控失败。" + ex.Message;
+                }
+            }
         }
 
         public void SaveConfigQuiet()

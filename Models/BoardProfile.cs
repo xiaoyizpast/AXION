@@ -37,11 +37,18 @@ namespace AXION.Models
         public int FanEmergencyCpu100Rpm { get; set; }
         public int FanEmergencyGpu100Rpm { get; set; }
 
+        /// <summary>第三风扇运行转速（0 = 该机型只有双扇）。固件表只有停转与这一档。</summary>
+        public int ThirdFanRun100Rpm { get; set; }
+        public int ThirdFanStartCpu100Rpm { get; set; }
+        public int ThirdFanStartGpu100Rpm { get; set; }
+
         public int IrThrottleMinC { get; set; }
         public int IrThrottleMaxC { get; set; }
         public int IrDefaultThresholdC { get; set; }
 
         public bool SupportsAdvancedOptimus { get; set; }
+        /// <summary>固件不提供 Hybrid(0)，写入会被拒绝（GM28[7]=0x0D 且机主确认）。</summary>
+        public bool LacksHybridMux { get; set; }
         public bool CleanCreekWriteAllowed { get; set; }
         public bool SupportsAmdCppc { get; set; }
         public bool SupportsAmdCurveOptimizer { get; set; }
@@ -65,6 +72,15 @@ namespace AXION.Models
         public string StatusLabel { get { return IsVerified ? "已验证" : "实验性"; } }
         public string SidebarBadge { get { return IsVerified ? BoardId : (BoardId + " · 实验性"); } }
         public string LightingNavTitle { get { return WmiControlsChassisLightBarOnly ? "灯光控制" : "键盘灯光"; } }
+
+        public bool HasThirdFan { get { return ThirdFanRun100Rpm > 0; } }
+
+        /// <summary>按固件风扇表换算第三风扇目标；两把主风扇都交还 BIOS 时一并归零。</summary>
+        public int ResolveThirdFan100Rpm(int cpu100, int gpu100)
+        {
+            if (!HasThirdFan) return 0;
+            return cpu100 >= ThirdFanStartCpu100Rpm || gpu100 >= ThirdFanStartGpu100Rpm ? ThirdFanRun100Rpm : 0;
+        }
 
         public static BoardProfile CreateDefault8F06()
         {
@@ -196,6 +212,7 @@ namespace AXION.Models
                 IrThrottleMaxC = 58,
                 IrDefaultThresholdC = 52,
                 SupportsAdvancedOptimus = true,
+                LacksHybridMux = true,
                 CleanCreekWriteAllowed = false,
                 SupportsAmdCppc = false,
                 SupportsAmdCurveOptimizer = false,
@@ -215,6 +232,62 @@ namespace AXION.Models
                 UseNativeMaxFanForBoost = true,
                 RequiresUnleashedModeForManualFan = false,
                 PostModeSwitchDelayMs = 1200,
+                SplitPowerLimitAndTppWrites = true
+            };
+        }
+
+        public static BoardProfile CreateDefault8E9A()
+        {
+            return new BoardProfile
+            {
+                BoardId = "8E9A",
+                Status = "experimental",
+                DeviceLabel = "OMEN MAX 16",
+                DisplayName = "HP HyperX OMEN MAX 16 2026 (8E9A)",
+                PlatformCodename = "OMEN_MAX_16_ah1xxx",
+                CpuVendor = "Intel",
+                CpuModelHint = "Intel Core Ultra 9 290HX Plus",
+                GpuModelHint = "NVIDIA GeForce RTX 5090 Laptop GPU",
+                GpuDefaultTgpW = 95,
+                GpuMaxTgpW = 175,
+                Pl1MinW = 15,
+                Pl1MaxW = 160,
+                Pl2MinW = 15,
+                Pl2MaxW = 160,
+                TppMinW = 60,
+                TppMaxW = 240,
+                FanMinNonZero100Rpm = 20,
+                FanMaxSafe100Rpm = 64,
+                FanMaxGpu100Rpm = 64,
+                FanBoostTarget100Rpm = 64,
+                FanEmergencyCpu100Rpm = 60,
+                FanEmergencyGpu100Rpm = 60,
+                ThirdFanRun100Rpm = 81,
+                ThirdFanStartCpu100Rpm = 39,
+                ThirdFanStartGpu100Rpm = 37,
+                IrThrottleMinC = 45,
+                IrThrottleMaxC = 60,
+                IrDefaultThresholdC = 55,
+                SupportsAdvancedOptimus = true,
+                LacksHybridMux = true,
+                CleanCreekWriteAllowed = false,
+                SupportsAmdCppc = false,
+                SupportsAmdCurveOptimizer = false,
+                UsePowerOverlay = true,
+                HasPerKeyRgb = true,
+                HasChassisLightBar = true,
+                WmiControlsChassisLightBarOnly = true,
+                IsSingleColorBacklightOnly = false,
+                SupportsDojoLighting = true,
+                // 8E9A 只读探测包 + 固件反编译 (BIOS F.05 / EC 95.21 + GM28=CC 01 32 01 13 D1 01 0D 3C 13 0F 02)，尚无实机写入验证：
+                // 1. 固件实据：460W 适配器、TPP 下限 GM28[8]=0x3C=60W、三风扇、GM2F 风扇表上限 CPU/GPU 均为 0x40=6400 RPM；
+                // 2. 第三风扇在固件表中只有 0 / 8100 RPM 两档，CPU 3900 / GPU 3700 RPM 起转，GM2E 因此发送第 3 字节；
+                // 3. 沿用同平台上一代 8D41 的保守值：PL 上限 160W、TPP 上限 240W、IR 45..60°C、2 字节 GM1A、L7 大师档、1000ms 延迟与分离写入。
+                UnleashedModeByte = (byte)ThermalMode.Performance_L7,
+                UseTwoByteThermalMode = true,
+                UseNativeMaxFanForBoost = true,
+                RequiresUnleashedModeForManualFan = false,
+                PostModeSwitchDelayMs = 1000,
                 SplitPowerLimitAndTppWrites = true
             };
         }
@@ -286,14 +359,17 @@ namespace AXION.Models
             BoardProfile p8d41 = BoardProfile.CreateDefault8D41();
             BoardProfile p8d3f = BoardProfile.CreateDefault8D3F();
             BoardProfile p8e35 = BoardProfile.CreateDefault8E35();
+            BoardProfile p8e9a = BoardProfile.CreateDefault8E9A();
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8F06.json", p8f06);
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8D41.json", p8d41);
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8D3F.json", p8d3f);
             ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8E35.json", p8e35);
+            ApplyEmbeddedJsonOverlay("AXION.Profiles.HP-8E9A.json", p8e9a);
             _profiles[p8f06.BoardId] = p8f06;
             _profiles[p8d41.BoardId] = p8d41;
             _profiles[p8d3f.BoardId] = p8d3f;
             _profiles[p8e35.BoardId] = p8e35;
+            _profiles[p8e9a.BoardId] = p8e9a;
             _active = p8f06;
         }
 

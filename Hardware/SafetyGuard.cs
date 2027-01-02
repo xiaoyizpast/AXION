@@ -257,6 +257,11 @@ namespace AXION.Hardware
         public static bool ValidateGraphicsModeTarget(GraphicsMode mode, out string error)
         {
             BoardProfile bp = BoardProfileRegistry.Active;
+            if (mode == GraphicsMode.Hybrid && bp != null && bp.LacksHybridMux)
+            {
+                error = bp.BoardId + " BIOS 不提供混合模式，请改用动态直连 (Advanced Optimus)";
+                return false;
+            }
             if (mode == GraphicsMode.Hybrid || mode == GraphicsMode.Discrete || mode == GraphicsMode.UmaOnly)
             {
                 error = null;
