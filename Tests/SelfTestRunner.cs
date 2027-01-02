@@ -131,6 +131,7 @@ namespace AXION.Tests
             RunTest(results, "43. 未装 PawnIO 且未开限频时不写 CPPC", TestCppcSkip);
             RunTest(results, "44. 日志按天换文件，仅清理过期的 AXION 日志", TestLogRetention);
             RunTest(results, "45. 三风扇下发第三字节，热键调速遵守各机型转速范围", TestThirdFanAndStepLimits);
+            RunTest(results, "46. Intel 功耗墙核对 CPU 寄存器，只压低并能准确恢复", TestIntelPowerLimitGuard);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
@@ -808,6 +809,118 @@ namespace AXION.Tests
             }
         }
 
+        private sealed class FakeLimitPort : IPackageLimitPort
+        {
+            internal bool Installed = true, IgnoreWrites;
+            internal ulong Unit = 0x000A0E03UL, Limit;
+            internal int Writes;
+            public bool Ready { get { return Installed; } }
+            public bool TryRead(out ulong unitMsr, out ulong limitMsr) { unitMsr = Unit; limitMsr = Limit; return true; }
+            public bool TryWrite(ulong limitMsr) { Writes++; if (!IgnoreWrites) Limit = limitMsr; return true; }
+        }
+
+        private static ulong PackageLimit(int pl1W, int pl2W)
+        {
+            // 1/8 W 单位；带使能位、允许低于基准频率位与时间窗位
+            return ((ulong)(uint)(0x420000 | 0x8000 | (pl2W * 8)) << 32) | (uint)(0xDC0000 | 0x18000 | (pl1W * 8));
+        }
+
+        private static void TestIntelPowerLimitGuard()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "axion-cpulimit-" + Guid.NewGuid().ToString("N"));
+            string file = Path.Combine(dir, "cpu-limit-state.txt");
+            string boot = "63900000000";
+            Func<string> bootId = delegate { return boot; };
+            try
+            {
+                // 复现反馈：EC 显示已限制，但 CPU 寄存器仍是 130/160W
+                ulong stock = PackageLimit(130, 160);
+                FakeLimitPort port = new FakeLimitPort { Limit = stock };
+                IntelPowerLimitGuard g = new IntelPowerLimitGuard(port, dir, bootId);
+                Assert(g.Reconcile(55, 55, 100) == null && port.Limit == PackageLimit(55, 55), "应把 CPU 功耗墙压到 55/55W，且不改动时间窗位");
+                Assert(g.State == CpuLimitState.Verified && g.CpuPl1W == 55 && g.CpuPl2W == 55, "读回一致后才能报告已确认");
+                int writes = port.Writes;
+                g.Reconcile(55, 55, 50);
+                Assert(port.Writes == writes, "数值未变时不得重复写入");
+
+                port.Limit = PackageLimit(140, 180);
+                g.Reconcile(55, 55, 50);
+                Assert(port.Limit == PackageLimit(55, 55), "固件改高后必须压回");
+                port.Limit = PackageLimit(30, 30); writes = port.Writes;
+                g.Reconcile(55, 55, 30);
+                Assert(port.Writes == writes && g.State == CpuLimitState.FirmwareLower, "固件主动压得更低时不得抬高");
+
+                port.Limit = PackageLimit(140, 180);
+                g.Reconcile(55, 55, 50);
+                g.Reconcile(100, 120, 50);
+                Assert(port.Limit == PackageLimit(100, 120), "调高设定后应同步放宽");
+                g.Reconcile(150, 200, 50);
+                Assert(port.Limit == PackageLimit(140, 180), "放宽不得超过固件自己设过的最高值");
+                g.Reconcile(55, 55, 50);
+
+                // 进程被强行结束：新实例凭记录恢复；正常放开后删除记录
+                Assert(File.Exists(file), "写入前必须保存恢复依据");
+                g = new IntelPowerLimitGuard(port, dir, bootId);
+                g.Reconcile(0, 0, 50);
+                Assert(port.Limit == PackageLimit(140, 180) && !File.Exists(file) && g.State == CpuLimitState.Idle, "异常退出后应恢复固件原值并清除记录");
+
+                // 重启后旧记录作废，不得据此改写寄存器
+                g.Reconcile(55, 55, 50);
+                port.Limit = PackageLimit(55, 55); boot = "63900009999"; writes = port.Writes;
+                g = new IntelPowerLimitGuard(port, dir, bootId);
+                g.Reconcile(0, 0, 50);
+                Assert(port.Writes == writes && !File.Exists(file), "重启后不得使用上次开机的记录");
+
+                // 只限制一项时另一项保持原样；退出时放开
+                port = new FakeLimitPort { Limit = stock };
+                g = new IntelPowerLimitGuard(port, null, bootId);
+                g.Reconcile(80, 0, 50);
+                Assert(port.Limit == PackageLimit(80, 160), "未限制的项目不得改动");
+                g.Release();
+                Assert(port.Limit == stock, "退出时必须恢复固件原值");
+
+                // 写不进、被锁定、没有驱动：都不得报告已确认，并在持续超出时只提示一次
+                port = new FakeLimitPort { Limit = stock, IgnoreWrites = true };
+                g = new IntelPowerLimitGuard(port, null, bootId);
+                int notices = 0;
+                for (int i = 0; i < 60; i++) if (g.Reconcile(55, 55, 105) != null) notices++;
+                Assert(g.State == CpuLimitState.Rejected && notices == 1 && port.Writes <= 3, "写入被忽略时应如实报告并降低重试频率");
+                port = new FakeLimitPort { Limit = stock | (1UL << 63) };
+                g = new IntelPowerLimitGuard(port, null, bootId);
+                g.Reconcile(55, 55, 50);
+                Assert(g.State == CpuLimitState.Locked && port.Writes == 0, "BIOS 锁定时不得尝试写入");
+                port = new FakeLimitPort { Installed = false };
+                g = new IntelPowerLimitGuard(port, null, bootId);
+                notices = 0;
+                for (int i = 0; i < 40; i++) if (g.Reconcile(55, 55, 105) != null) notices++;
+                Assert(g.State == CpuLimitState.NoDriver && notices == 1 && g.Describe().Contains("PawnIO"), "未装驱动时应说明无法确认");
+                notices = 0;
+                for (int i = 0; i < 40; i++) if (g.Reconcile(60, 60, i % 10 == 0 ? 105 : 50) != null) notices++;
+                Assert(notices == 0, "短暂尖峰不得误报");
+
+                // 目标换算：仅 Intel、仅用户可控的档位；滑块在上限时交给固件
+                int t1, t2;
+                foreach (string id in new[] { "8D41", "8D3F", "8E9A" })
+                {
+                    BoardProfile bp = BoardProfileRegistry.GetByBoardId(id);
+                    HardwareCoordinator.ResolveCpuLimitTarget(true, bp, 55, 55, 0, out t1, out t2);
+                    Assert(t1 == 55 && t2 == 55, id + " 55/55W 应原样执行");
+                    HardwareCoordinator.ResolveCpuLimitTarget(true, bp, bp.Pl1MaxW, bp.Pl2MaxW, 0, out t1, out t2);
+                    Assert(t1 == 0 && t2 == 0, id + " 上限应交给固件");
+                    HardwareCoordinator.ResolveCpuLimitTarget(true, bp, bp.Pl1MaxW, bp.Pl2MaxW, 10, out t1, out t2);
+                    Assert(t1 == bp.Pl1MaxW - 10 && t2 == 0, id + " 机身温控降额应生效");
+                    HardwareCoordinator.ResolveCpuLimitTarget(false, bp, 55, 55, 0, out t1, out t2);
+                    Assert(t1 == 0 && t2 == 0, id + " 固件管理的档位不得限制");
+                }
+                foreach (string id in new[] { "8F06", "8E35" })
+                {
+                    HardwareCoordinator.ResolveCpuLimitTarget(true, BoardProfileRegistry.GetByBoardId(id), 55, 55, 0, out t1, out t2);
+                    Assert(t1 == 0 && t2 == 0, id + " 为 AMD，不得触碰 Intel 寄存器");
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+        }
+
         private static void TestThirdFanAndStepLimits()
         {
             BoardProfile three = BoardProfileRegistry.GetByBoardId("8E9A");
@@ -1034,6 +1147,8 @@ namespace AXION.Tests
             using (var coord = new HardwareCoordinator(old,true,true))
             {
                 coord.Initialize();
+                Assert(coord.ConsentNeedsReview && coord.TakeConsentNotice() && !coord.TakeConsentNotice()
+                    && coord.ConsentNeedsReview && old.AdvancedModeEnabled, "条款修订后应提示一次，并保留高级配置待重新同意");
                 Assert(!coord.Advanced && coord.Config.Presets.Count==4 && !coord.Config.Automation.Enabled &&
                     !coord.Config.CurveOptimizer.ApplyOnStartup, "不能继承高级启动项");
                 string[] names={"节能","平衡","狂暴","大师"};

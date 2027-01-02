@@ -582,6 +582,7 @@ namespace AXION.UI.Pages
             string fan=p.FanModeInt>=0 && p.FanModeInt<modes.Length?modes[p.FanModeInt]:"未知";
             Action<string> line=delegate(string t){var l=G.Label(t,13,UiFactory.TextSecondary);l.Margin=new Thickness(0,4,0,4);data.Children.Add(l);};
             line(string.Format("当前限制    PL1 {0} W     PL2 {1} W     TPP {2} W     TGP {3} W",s.ActivePl1W,s.ActivePl2W,s.ActiveAtppW,s.GpuEnforcedLimitW));
+            if(!string.IsNullOrEmpty(s.CpuLimitStatus)) line("CPU 功耗墙    "+s.CpuLimitStatus);
             line(HardwareConstants.GetThermalModeDisplayName((ThermalMode)s.RawHpcmByte)+"    ·    "+(s.CleanCreekActive?"逆转除尘":fan)+"    ·    机身 "+(s.IrTempC>0?s.IrTempC+"°C":"—"));
             line(HardwareConstants.GetGraphicsModeDisplayName(s.CurrentGraphicsMode)+"    ·    "+s.CurrentRefreshRateHz+" Hz    ·    "+(s.EbhmBatteryHealthBit?"80% 养护":"标准充电"));
             line("自动化    "+(_coord.Config.Automation.Enabled?"已开启":"已关闭")+"     "+s.ActiveGameProcess+"    ·    CO "+(s.CoEnabled?s.ActiveAllCoreCo.ToString():"关"));

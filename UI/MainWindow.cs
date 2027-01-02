@@ -184,7 +184,12 @@ namespace AXION.UI
             AddPage(footer,"diag",_coord.Advanced ? "设置与诊断" : "设置",_diagPage);
             Grid.SetRowSpan(_indicator,3); Graphite.Put(_rail,_indicator);
             SizeChanged += delegate { Adapt(); };
-            Loaded += delegate { Adapt(); MoveMarker(false); };
+            Loaded += delegate
+            {
+                Adapt(); MoveMarker(false);
+                if (_coord.TakeConsentNotice())
+                    ShowToastThreadSafe("使用条款已更新，已暂时切换到普通模式。高级配置仍保留，请在「设置」中重新同意后开启。", AlertSeverity.Warning);
+            };
             Adapt();
             SwitchPage("dash");
 
