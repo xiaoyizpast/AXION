@@ -244,6 +244,7 @@ namespace AXION
                     };
                     _app.SessionEnding += delegate
                     {
+                        if (_coordinator != null) _coordinator.NotifySessionEnding();
                         AppLogger.Info("CORE", "收到系统关机/注销通知，执行硬件安全清理");
                         SafeCleanup();
                     };
@@ -298,6 +299,7 @@ namespace AXION
                     {
                         _mainWindow.Show();
                     }
+                    if (ConfigStore.LastLoadIssue != null) _mainWindow.ShowToastThreadSafe(ConfigStore.LastLoadIssue, AlertSeverity.Warning);
 
                     return _app.Run();
                 }

@@ -478,6 +478,13 @@ namespace AXION.Hardware
             return HardwareOpResult.Ok(string.Format("功耗墙已应用: PL1={0}W / PL2={1}W / TPP={2}W", sPl1, sPl2, sTpp));
         }
 
+        /// <summary>双扇机型发 2 字节；三风扇机型补上第 3 字节，否则固件会把缺失的第三扇当作 0。</summary>
+        internal static byte[] BuildFanPayload(BoardProfile bp, byte cpu100, byte gpu100)
+        {
+            if (bp == null || !bp.HasThirdFan) return new byte[] { cpu100, gpu100 };
+            return new byte[] { cpu100, gpu100, (byte)bp.ResolveThirdFan100Rpm(cpu100, gpu100) };
+        }
+
         public HardwareOpResult SetFanSpeed100Rpm(int cpu100, int gpu100)
         {
             HardwareOpResult td;
@@ -491,7 +498,7 @@ namespace AXION.Hardware
                 safeGpu = (byte)bp.FanMaxGpu100Rpm;
 
             byte[] outB; uint rc; string err;
-            bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x2E, new byte[] { safeCpu, safeGpu }, 0, out outB, out rc, out err);
+            bool ok = InvokeRaw(HardwareConstants.WmiCmdGaming, 0x2E, BuildFanPayload(bp, safeCpu, safeGpu), 0, out outB, out rc, out err);
             if (!ok) return HardwareOpResult.Fail("设置风扇转速 (GM2E) 失败", err);
             return HardwareOpResult.Ok(string.Format("风扇目标已下发: CPU={0}00 / GPU={1}00 RPM", safeCpu, safeGpu));
         }

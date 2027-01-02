@@ -27,6 +27,9 @@ namespace AXION.Services
         private const int MaxRingEntries = 600;
         private static readonly object _lock = new object();
         private static readonly List<LogEntry> _ring = new List<LogEntry>();
+        private const int RetentionDays = 14;
+        private static string _logDir;
+        private static DateTime _logDay;
         private static string _logFilePath;
 
         public static event Action<LogEntry> EntryAdded;
@@ -39,13 +42,41 @@ namespace AXION.Services
                 {
                     string logDir = Path.Combine(ConfigStore.DataDir, "logs");
                     if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
-                    _logFilePath = Path.Combine(logDir, string.Format("axion_{0:yyyyMMdd}.log", DateTime.Now));
+                    _logDir = logDir;
+                    OpenDay(DateTime.Now);
                 }
                 catch
                 {
+                    _logDir = null;
                     _logFilePath = null;
                 }
             }
+        }
+
+        internal static string FileNameFor(DateTime day)
+        {
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, "axion_{0:yyyyMMdd}.log", day);
+        }
+
+        /// <summary>只有文件名严格符合 axion_yyyyMMdd.log 且超过保留天数的日志才算过期。</summary>
+        internal static bool IsExpired(string fileName, DateTime today)
+        {
+            DateTime day;
+            return DateTime.TryParseExact(fileName, "'axion_'yyyyMMdd'.log'", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out day) && (today.Date - day).TotalDays > RetentionDays;
+        }
+
+        // 跨零点时换到当天文件，并清理过期日志。调用方持有 _lock。
+        private static void OpenDay(DateTime now)
+        {
+            _logDay = now.Date;
+            _logFilePath = Path.Combine(_logDir, FileNameFor(now));
+            try
+            {
+                foreach (string f in Directory.GetFiles(_logDir, "axion_*.log"))
+                    if (IsExpired(Path.GetFileName(f), now)) { try { File.Delete(f); } catch { } }
+            }
+            catch { }
         }
 
         public static string LogFilePath
@@ -88,6 +119,7 @@ namespace AXION.Services
             {
                 _ring.Add(entry);
                 if (_ring.Count > MaxRingEntries) _ring.RemoveAt(0);
+                if (_logDir != null && entry.Time.Date != _logDay) OpenDay(entry.Time);
                 if (!string.IsNullOrEmpty(_logFilePath))
                 {
                     try

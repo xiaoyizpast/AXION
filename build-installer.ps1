@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('1.5.1')][string]$Version = '1.5.1'
+    [ValidateSet('1.5.2')][string]$Version = '1.5.2'
 )
 
 $ErrorActionPreference = 'Stop'

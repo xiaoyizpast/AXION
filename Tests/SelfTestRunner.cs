@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.IO.Pipes;
 using System.Reflection;
 using System.Text;
@@ -122,6 +123,14 @@ namespace AXION.Tests
             RunTest(results, "35. 独显失联仅在 BIOS 控扇且其余读数有效时限时等待", TestGpuSensorGrace);
             RunTest(results, "36. HID 重叠 I/O 完成、超时取消与后续读取", TestOverlappedTransfer);
             RunTest(results, "37. WMI 任意调用异常后丢弃失效连接", TestWmiReconnect);
+            RunTest(results, "38. 唤醒后逐次重试，全部失败才中止，再次休眠时作废", TestResumeRetry);
+            RunTest(results, "39. 固件回退 L2 后机身温控不得再写预设功耗墙", TestIrLimitRespectsFallback);
+            RunTest(results, "40. 普通模式拔电切节能、插电恢复，尊重手动换挡", TestStandardPowerSwitch);
+            RunTest(results, "41. 删除使用中的预设前先切换硬件，切换失败则保留", TestDeleteActivePreset);
+            RunTest(results, "42. 配置损坏时保留原件并从备份恢复", TestConfigRecovery);
+            RunTest(results, "43. 未装 PawnIO 且未开限频时不写 CPPC", TestCppcSkip);
+            RunTest(results, "44. 日志按天换文件，仅清理过期的 AXION 日志", TestLogRetention);
+            RunTest(results, "45. 三风扇下发第三字节，热键调速遵守各机型转速范围", TestThirdFanAndStepLimits);
             int pass = 0;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("======================================================================");
@@ -713,6 +722,150 @@ namespace AXION.Tests
             Assert(HardwareCoordinator.NextReduction(10, 54, cfg) == 0, "关闭保护后应清除临时限制");
         }
 
+        private static void TestResumeRetry()
+        {
+            var lasts = new List<bool>();
+            int waits = 0;
+            string r = HardwareCoordinator.RunResumeAttempts(delegate(bool last) { lasts.Add(last); return lasts.Count < 3 ? "未就绪" : null; },
+                delegate { waits++; }, delegate { return false; });
+            Assert(r == null && lasts.Count == 3 && waits == 3 && !lasts.Contains(true), "第三次就绪时应恢复并停止重试");
+            lasts.Clear();
+            r = HardwareCoordinator.RunResumeAttempts(delegate(bool last) { lasts.Add(last); return "原因" + lasts.Count; },
+                delegate { }, delegate { return false; });
+            Assert(lasts.Count == HardwareCoordinator.ResumeAttempts && r == "原因" + lasts.Count
+                && lasts.IndexOf(true) == lasts.Count - 1, "全部失败应返回最后一次原因，且仅最后一次放宽独显等待");
+            lasts.Clear();
+            r = HardwareCoordinator.RunResumeAttempts(delegate(bool last) { lasts.Add(last); return "x"; },
+                delegate { }, delegate { return lasts.Count == 2; });
+            Assert(r == null && lasts.Count == 2, "再次休眠或退出后不得继续重试或中止会话");
+        }
+
+        private static void TestIrLimitRespectsFallback()
+        {
+            Assert(HardwareCoordinator.MayAdjustIrLimit(true, "balanced", false)
+                && HardwareCoordinator.MayAdjustIrLimit(false, "unleashed", false)
+                && !HardwareCoordinator.MayAdjustIrLimit(false, "balanced", false), "机身温控适用范围改变");
+            Assert(!HardwareCoordinator.MayAdjustIrLimit(true, "unleashed", true)
+                && !HardwareCoordinator.MayAdjustIrLimit(false, "unleashed", true), "固件回退后不得再写预设功耗墙");
+        }
+
+        private static void TestStandardPowerSwitch()
+        {
+            var cfg = new AppConfig { StandardPresetId = "unleashed" }.StandardCopy();
+            Assert(cfg.StandardAutoPowerSwitch && cfg.ActivePresetId == "unleashed", "默认应开启插拔电换挡");
+            Assert(HardwareCoordinator.ResolveStandardPowerPreset(cfg, false) == "eco", "拔电应切到节能");
+            cfg.ActivePresetId = "eco";
+            var saved = new AppConfig();
+            saved.MergeStandard(cfg);
+            cfg = ConfigStore.DecodeProfile(new JavaScriptSerializer().Serialize(saved), false).StandardCopy();
+            Assert(cfg.ActivePresetId == "eco" && cfg.StandardPresetBeforeBattery == "unleashed", "重启后应记得拔电前的档位");
+            Assert(HardwareCoordinator.ResolveStandardPowerPreset(cfg, true) == "unleashed"
+                && cfg.StandardPresetBeforeBattery == null, "插电应恢复拔电前的档位");
+
+            cfg.ActivePresetId = "unleashed";
+            HardwareCoordinator.ResolveStandardPowerPreset(cfg, false);
+            cfg.ActivePresetId = "balanced";
+            Assert(HardwareCoordinator.ResolveStandardPowerPreset(cfg, true) == null, "电池下手动换挡后不应再恢复");
+            cfg.ActivePresetId = "eco";
+            Assert(HardwareCoordinator.ResolveStandardPowerPreset(cfg, false) == null
+                && HardwareCoordinator.ResolveStandardPowerPreset(cfg, true) == null, "本就使用节能时插拔电不应换挡");
+            cfg.ActivePresetId = "unleashed";
+            cfg.StandardAutoPowerSwitch = false;
+            Assert(HardwareCoordinator.ResolveStandardPowerPreset(cfg, false) == null, "关闭开关后不应换挡");
+        }
+
+        private static void TestDeleteActivePreset()
+        {
+            var cfg = new AppConfig { AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+            using (var coord = new HardwareCoordinator(cfg, true, true))
+            {
+                coord.Initialize();
+                Assert(coord.ApplyPreset("eco").Success && coord.SaveCurrentAsCustomPreset("待删").Success, "准备预设失败");
+                string id = cfg.ActivePresetId;
+                Assert(coord.StartCleaning().Success, "模拟除尘启动失败");
+                Assert(!coord.DeleteCustomPreset(id).Success && cfg.FindPreset(id) != null && cfg.ActivePresetId == id,
+                    "无法切换硬件时应保留预设");
+                coord.StopCleaning();
+                string applied = null;
+                coord.NotificationRaised += delegate(string m, AlertSeverity s) { if (m.Contains("已切换至")) applied = m; };
+                Assert(coord.DeleteCustomPreset(id).Success && cfg.FindPreset(id) == null && cfg.ActivePresetId == "balanced"
+                    && applied != null && coord.Latest.ActivePl1W == cfg.FindPreset("balanced").CpuPl1W,
+                    "删除使用中的预设必须真正下发回退预设");
+            }
+        }
+
+        private static void TestThirdFanAndStepLimits()
+        {
+            BoardProfile three = BoardProfileRegistry.GetByBoardId("8E9A");
+            foreach (string id in new[] { "8F06", "8D41", "8D3F", "8E35" })
+                Assert(HpBiosWmiClient.BuildFanPayload(BoardProfileRegistry.GetByBoardId(id), 45, 45).Length == 2, id + " 必须保持 2 字节 GM2E");
+            Assert(BitConverter.ToString(HpBiosWmiClient.BuildFanPayload(three, 0, 0)) == "00-00-00", "交还 BIOS 时三扇都应归零");
+            Assert(BitConverter.ToString(HpBiosWmiClient.BuildFanPayload(three, 38, 36)) == "26-24-00", "低转速时第三扇应停转");
+            Assert(BitConverter.ToString(HpBiosWmiClient.BuildFanPayload(three, 39, 20)) == "27-14-51"
+                && BitConverter.ToString(HpBiosWmiClient.BuildFanPayload(three, 20, 37)) == "14-25-51", "任一主风扇达到起转点时第三扇应运行");
+
+            string prev = BoardProfileRegistry.Active.BoardId;
+            try
+            {
+                foreach (string id in new[] { "8F06", "8D3F", "8E9A" })
+                {
+                    Assert(BoardProfileRegistry.SelectBoard(id), "切换主板失败");
+                    BoardProfile bp = BoardProfileRegistry.Active;
+                    var cfg = new AppConfig { AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
+                    using (var coord = new HardwareCoordinator(cfg, true, true))
+                    {
+                        coord.Initialize();
+                        Assert(coord.AdjustFanSpeedStep(200).Success && cfg.GetActivePreset().ManualFanCpu100Rpm == bp.FanMaxSafe100Rpm, id + " 加速上限不符");
+                        Assert(coord.AdjustFanSpeedStep(-200).Success && cfg.GetActivePreset().ManualFanCpu100Rpm == bp.FanMinNonZero100Rpm, id + " 减速下限不符");
+                    }
+                }
+            }
+            finally { BoardProfileRegistry.SelectBoard(prev); }
+        }
+
+        private static void TestConfigRecovery()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "AXION-selftest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string path = Path.Combine(dir, "config.json"), issue;
+                var js = new JavaScriptSerializer();
+                ConfigStore.WriteFile(path, js.Serialize(new AppConfig { HttpApiPort = 6001 }));
+                ConfigStore.WriteFile(path, js.Serialize(new AppConfig { HttpApiPort = 6002 }));
+                Assert(ConfigStore.LoadFile(path, path, true, out issue).HttpApiPort == 6002 && issue == null
+                    && Directory.GetFiles(dir).Length == 2, "正常保存应只保留配置与一份备份");
+
+                File.WriteAllText(path, new string('\0', 64));
+                Assert(ConfigStore.LoadFile(path, path, true, out issue).HttpApiPort == 6001 && issue != null, "应从备份恢复");
+                Assert(Directory.GetFiles(dir, "*.corrupt-*").Length == 1
+                    && ConfigStore.LoadFile(path, path, true, out issue).HttpApiPort == 6001 && issue == null, "应保留原件并修复配置文件");
+
+                File.Delete(path + ".bak");
+                File.WriteAllText(path, "");
+                Assert(ConfigStore.LoadFile(path, path, false, out issue).HttpApiPort == new AppConfig().HttpApiPort
+                    && issue != null && File.ReadAllText(path).Length == 0, "只读方式不得改动磁盘");
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        private static void TestCppcSkip()
+        {
+            Assert(!HardwareCoordinator.NeedsCppcWrite(false, false), "没有驱动且未开限频时不应写入或报错");
+            Assert(HardwareCoordinator.NeedsCppcWrite(true, false), "已开限频但没有驱动时必须提示未生效");
+            Assert(HardwareCoordinator.NeedsCppcWrite(false, true), "驱动可用时必须写回默认值以解除旧限频");
+        }
+
+        private static void TestLogRetention()
+        {
+            DateTime today = new DateTime(2027, 1, 20, 0, 0, 1);
+            Assert(AppLogger.FileNameFor(today) == "axion_20270120.log" && AppLogger.FileNameFor(today.AddSeconds(-2)) == "axion_20270119.log", "日志文件名异常");
+            Assert(AppLogger.IsExpired("axion_20270105.log", today) && !AppLogger.IsExpired("axion_20270106.log", today)
+                && !AppLogger.IsExpired("axion_20270120.log", today), "保留天数异常");
+            Assert(!AppLogger.IsExpired("axion_backup.log", today) && !AppLogger.IsExpired("axion_20200101.log.txt", today)
+                && !AppLogger.IsExpired("other_20200101.log", today), "不得清理非 AXION 日志");
+        }
+
         private static void TestSessionGuards()
         {
             Assert(HardwareCoordinator.IsSupportedBoard("8f06") && !HardwareCoordinator.IsSupportedBoard("8F07")
@@ -1058,6 +1211,8 @@ namespace AXION.Tests
                     "守护进程必须绑定 8D3F 主板档案");
                 Assert(ThermalWatchdog.SelectSupportedBoard("8E35") && BoardProfileRegistry.Active.BoardId == "8E35" && BoardProfileRegistry.Active.UseTwoByteThermalMode,
                     "守护进程必须绑定 8E35 主板档案");
+                Assert(ThermalWatchdog.SelectSupportedBoard("8E9A") && BoardProfileRegistry.Active.BoardId == "8E9A" && BoardProfileRegistry.Active.UseTwoByteThermalMode,
+                    "守护进程必须绑定 8E9A 主板档案");
                 Assert(!ThermalWatchdog.SelectSupportedBoard("FFFF"), "守护进程必须拦截未适配主板");
             }
             finally
@@ -1164,6 +1319,7 @@ namespace AXION.Tests
                     && BoardProfileRegistry.IsSupportedBoard("8d41")
                     && BoardProfileRegistry.IsSupportedBoard("8D3F")
                     && BoardProfileRegistry.IsSupportedBoard("8E35")
+                    && BoardProfileRegistry.IsSupportedBoard("8E9A")
                     && !BoardProfileRegistry.IsSupportedBoard("8F07"), "多主板白名单校验失败");
 
                 Assert(BoardProfileRegistry.SelectBoard("8D41"), "切换至 8D41 Profile 失败");
@@ -1296,6 +1452,35 @@ namespace AXION.Tests
                     Assert(rAnim.Success && wmi8e35.BasicWrites == 2 && wmi8e35.DojoWrites == 0,
                         "8E35 动态灯效首帧应自动走 Basic(LM03) 通道");
                 }
+                // 2e. 8E9A (HyperX OMEN MAX 16 2026 / 16-ah1xxx) 隔离、功耗/三风扇边界与未验证写入护栏
+                Assert(BoardProfileRegistry.SelectBoard("8E9A"), "切换至 8E9A Profile 失败");
+                BoardProfile p8e9a = BoardProfileRegistry.Active;
+                Assert(p8e9a.IsIntel && p8e9a.IsExperimental
+                    && p8e9a.GpuDefaultTgpW == 95 && p8e9a.GpuMaxTgpW == 175
+                    && p8e9a.Pl1MinW == 15 && p8e9a.Pl1MaxW == 160 && p8e9a.Pl2MaxW == 160
+                    && p8e9a.TppMinW == 60 && p8e9a.TppMaxW == 240
+                    && p8e9a.FanMinNonZero100Rpm == 20 && p8e9a.FanMaxSafe100Rpm == 64 && p8e9a.FanMaxGpu100Rpm == 64
+                    && p8e9a.UseTwoByteThermalMode && p8e9a.UseNativeMaxFanForBoost
+                    && p8e9a.PostModeSwitchDelayMs == 1000 && p8e9a.SplitPowerLimitAndTppWrites
+                    && p8e9a.SupportsAdvancedOptimus && !p8e9a.CleanCreekWriteAllowed
+                    && !p8e9a.SupportsAmdCppc && !p8e9a.SupportsAmdCurveOptimizer
+                    && p8e9a.UsePowerOverlay && p8e9a.HasPerKeyRgb && p8e9a.WmiControlsChassisLightBarOnly,
+                    "8E9A Profile 关键硬件参数与护栏不符");
+                foreach (string id in new[] { "8F06", "8D41", "8D3F", "8E35", "8E9A" })
+                {
+                    Assert(BoardProfileRegistry.SelectBoard(id), "切换主板失败");
+                    Assert(SafetyGuard.ValidateGraphicsModeTarget(GraphicsMode.Hybrid, out muxErr) == (id != "8D3F" && id != "8E9A")
+                        && SafetyGuard.ValidateGraphicsModeTarget(GraphicsMode.Discrete, out muxErr), id + " 混合模式支持情况不符");
+                }
+                Assert(ConfigStore.DataDir.EndsWith("HP-8E9A", StringComparison.OrdinalIgnoreCase)
+                    && !ConfigStore.MayReadLegacy("8E9A", false), "8E9A 配置未隔离");
+                byte f8e9aCpu, f8e9aGpu;
+                Assert(HpBiosWmiClient.ResolveWireThermalModeByte(ThermalMode.Unleashed_L8) == (byte)ThermalMode.Performance_L7
+                    && SafetyGuard.ValidatePowerLimits(200, 200, 40, out pl1, out pl2, out tpp, out w) && pl1 == 160 && pl2 == 160 && tpp == 60
+                    && SafetyGuard.ValidateFanTarget(80, 12, out f8e9aCpu, out f8e9aGpu, out w) && f8e9aCpu == 64 && f8e9aGpu == 20
+                    && !SafetyGuard.CheckCleanCreekPreconditions(cleanSnap, out ccFails),
+                    "8E9A 功耗/风扇/CleanCreek 护栏校验失败");
+
                 Assert(BoardProfileRegistry.SelectBoard("8D41"), "恢复至 8D41 继续后续校验失败");
 
                 // 3. Intel 只读 MSR 解码器校验 (IA32_TEMPERATURE_TARGET / PACKAGE_THERM_STATUS / RAPL PL1/PL2)

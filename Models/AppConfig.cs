@@ -217,6 +217,8 @@ namespace AXION.Models
         public bool AdvancedModeEnabled { get; set; }
         public int AcceptedWarningVersion { get; set; }
         public string StandardPresetId { get; set; }
+        public bool StandardAutoPowerSwitch { get; set; }       // 普通模式：拔电切节能，插电恢复
+        public string StandardPresetBeforeBattery { get; set; } // 拔电前的档位，恢复后清空
 
         public bool HasAdvancedAccess()
         {
@@ -235,6 +237,8 @@ namespace AXION.Models
                 ReceiveExperimentalUpdates = ReceiveExperimentalUpdates,
                 IrPl1ProtectionEnabled = IrPl1ProtectionEnabled,
                 IrThrottleThresholdC = IrThrottleThresholdC,
+                StandardAutoPowerSwitch = StandardAutoPowerSwitch,
+                StandardPresetBeforeBattery = StandardPresetBeforeBattery,
                 ActivePresetId = StandardPresetId ?? "office"
             };
             session.Automation.Enabled = false;
@@ -279,6 +283,8 @@ namespace AXION.Models
         internal void MergeStandard(AppConfig session)
         {
             StandardPresetId = session.ActivePresetId;
+            StandardAutoPowerSwitch = session.StandardAutoPowerSwitch;
+            StandardPresetBeforeBattery = session.StandardPresetBeforeBattery;
             CloseToTray = session.CloseToTray;
             TrayLeftClickPopup = session.TrayLeftClickPopup;
             Lighting = session.Lighting;
@@ -339,6 +345,7 @@ namespace AXION.Models
             CloseToTray = true;
             RestoreAutoFanOnExit = true;
             AutoSwitchOnAcChange = false;
+            StandardAutoPowerSwitch = true;
             AcPresetId = "balanced";
             BatteryPresetId = "eco";
             IrPl1ProtectionEnabled = true;
@@ -593,18 +600,87 @@ namespace AXION.Models
         {
             lock (_ioLock)
             {
-                try
+                string path = simulation ? Path.Combine(DataDir, "simulation.json") : ConfigPath;
+                string issue;
+                AppConfig cfg = LoadFile(path, ReadPath(path), !SuppressDiskWrites, out issue);
+                LastLoadIssue = issue;
+                if (issue != null) AXION.Services.AppLogger.Warn("CONFIG", issue);
+                return cfg;
+            }
+        }
+
+        /// <summary>最近一次读取配置时遇到的问题，正常时为 null。</summary>
+        public static string LastLoadIssue { get; private set; }
+
+        /// <summary>
+        /// 读取配置。文件损坏时保留原文件（改名为 *.corrupt-时间），优先用上一次成功保存的 .bak 恢复。
+        /// </summary>
+        internal static AppConfig LoadFile(string path, string source, bool repair, out string issue)
+        {
+            issue = null;
+            if (!File.Exists(source)) return new AppConfig();
+            string json = null;
+            for (int i = 0; json == null; i++)
+            {
+                try { json = File.ReadAllText(source, Encoding.UTF8); }
+                catch (Exception ex)
                 {
-                    string path = simulation ? Path.Combine(DataDir, "simulation.json") : ConfigPath;
-                    string source=ReadPath(path);
-                    if (!File.Exists(source)) return new AppConfig();
-                    return DecodeProfile(File.ReadAllText(source, Encoding.UTF8), source!=path);
-                }
-                catch
-                {
+                    if (i < 4) { System.Threading.Thread.Sleep(100); continue; }
+                    issue = "暂时无法读取配置文件，本次使用默认设置。" + ex.Message;
                     return new AppConfig();
                 }
             }
+            AppConfig cfg;
+            if (TryDecode(json, source != path, out cfg)) return cfg;
+            if (source != path)
+            {
+                issue = "旧版配置文件已损坏，未导入，已使用默认设置。";
+                return new AppConfig();
+            }
+            string backup = path + ".bak";
+            string good = null;
+            try { if (File.Exists(backup)) good = File.ReadAllText(backup, Encoding.UTF8); } catch { }
+            bool recovered = good != null && TryDecode(good, false, out cfg);
+            if (!recovered) cfg = new AppConfig();
+            string kept = "";
+            if (repair)
+            {
+                try
+                {
+                    string aside = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    File.Copy(path, aside, true);
+                    // 直接覆盖损坏文件，不经过 .bak，避免冲掉完好的备份。
+                    File.WriteAllText(path, recovered ? good : FormatJson(new JavaScriptSerializer().Serialize(cfg)), new UTF8Encoding(false));
+                    kept = "原文件已保留为 " + Path.GetFileName(aside) + "。";
+                }
+                catch { }
+            }
+            issue = (recovered ? "配置文件已损坏，已从上一次的备份恢复。" : "配置文件已损坏且没有可用备份，已恢复默认设置。") + kept;
+            return cfg;
+        }
+
+        private static bool TryDecode(string json, bool legacy, out AppConfig cfg)
+        {
+            cfg = null;
+            try
+            {
+                if (json == null || !json.TrimStart().StartsWith("{", StringComparison.Ordinal)) return false;
+                cfg = DecodeProfile(json, legacy);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        internal static void WriteFile(string path, string text)
+        {
+            string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, text, new UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(tmp, path, path + ".bak");
+                else File.Move(tmp, path);
+            }
+            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
         }
 
         public static bool Save(AppConfig cfg, out string error, bool simulation = false)
@@ -622,10 +698,7 @@ namespace AXION.Models
                     string raw = js.Serialize(cfg);
                     string pretty = FormatJson(raw);
                     string path = simulation ? Path.Combine(DataDir, "simulation.json") : ConfigPath;
-                    string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    File.WriteAllText(tmp, pretty, new UTF8Encoding(false));
-                    if (File.Exists(path)) File.Replace(tmp, path, null);
-                    else File.Move(tmp, path);
+                    WriteFile(path, pretty);
                     return true;
                 }
                 catch (Exception ex)

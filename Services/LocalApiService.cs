@@ -112,6 +112,7 @@ namespace AXION.Services
                         gpuUsagePct = s.GpuUsagePct,
                         fanCpuRpm = s.FanCpuRpm,
                         fanGpuRpm = s.FanGpuRpm,
+                        fanThirdRpm = s.FanThirdRpm,
                         irTempC = s.IrTempC,
                         ramUsedGb = s.RamUsedGb,
                         ramTotalGb = s.RamTotalGb,

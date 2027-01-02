@@ -105,12 +105,12 @@ namespace AXION.UI.Pages
             Grid r3 = MakeTwoCol();
             StackPanel muxRight = new StackPanel { Orientation = Orientation.Horizontal };
             _muxCombo = new ComboBox { Width = 190, Margin = new Thickness(0, 0, 8, 0) };
-            _muxCombo.Items.Add(new ComboBoxItem { Content = "混合模式 (Hybrid · 0)", Tag = GraphicsMode.Hybrid });
-            _muxCombo.Items.Add(new ComboBoxItem { Content = "独显直连 (Discrete · 1)", Tag = GraphicsMode.Discrete });
+            if (bp == null || !bp.LacksHybridMux)
+                _muxCombo.Items.Add(new ComboBoxItem { Content = "混合模式 (Hybrid · 0)", Tag = GraphicsMode.Hybrid });
+            _muxCombo.SelectedIndex = _muxCombo.Items.Add(new ComboBoxItem { Content = "独显直连 (Discrete · 1)", Tag = GraphicsMode.Discrete });
             if (bp != null && bp.SupportsAdvancedOptimus)
                 _muxCombo.Items.Add(new ComboBoxItem { Content = "动态直连 (Adv. Optimus · 2)", Tag = GraphicsMode.Optimus_UnsupportedOn8F06 });
             _muxCombo.Items.Add(new ComboBoxItem { Content = "纯核显 (UMAMode · 3)", Tag = GraphicsMode.UmaOnly });
-            _muxCombo.SelectedIndex = 1;
             muxRight.Children.Add(_muxCombo);
             muxRight.Children.Add(UiFactory.CreateDangerButton("写入", OnApplyMux));
             StackPanel muxCardInner = new StackPanel();

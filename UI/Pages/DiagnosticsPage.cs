@@ -154,6 +154,14 @@ namespace AXION.UI.Pages
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE8A7", "关闭窗口最小化到托盘",
                 "关闭窗口后继续在后台运行，可从托盘菜单完全退出", _closeToTrayToggle));
 
+            if (!_coord.Advanced)
+            {
+                CheckBox stdPower = UiFactory.CreateToggle("", _coord.Config.StandardAutoPowerSwitch);
+                stdPower.Click += delegate { _coord.Config.StandardAutoPowerSwitch = (stdPower.IsChecked == true); _coord.SaveConfigQuiet(); };
+                root.Children.Add(UiFactory.CreateSettingRowCard("\uE945", "插拔电源自动换挡",
+                    "拔电自动切到节能，插电恢复拔电前的档位；在电池下手动换过档位则不再干预", stdPower));
+            }
+
             // ─── 软件版本与分机型在线更新（普通/高级模式均可用） ────────────────
             BoardProfile activeBp = BoardProfileRegistry.Active;
             string curVer = UpdateService.GetCurrentVersion();

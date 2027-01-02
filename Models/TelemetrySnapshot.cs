@@ -52,6 +52,7 @@ namespace AXION.Models
         public int IrTempC { get; set; }                // EC 0x48 TNT3 / GM23
         public int FanCpuRpm { get; set; }              // GM11[0]
         public int FanGpuRpm { get; set; }              // GM11[1]
+        public int FanThirdRpm { get; set; }            // GM11[2]，仅三风扇机型；-1 = 读不到
         public int TargetFanCpu100Rpm { get; set; }     // EC 0x34 SRP1
         public int TargetFanGpu100Rpm { get; set; }     // EC 0x35 SRP2
         public bool MaxFanActive { get; set; }          // EC 0xEC.2 FFFS

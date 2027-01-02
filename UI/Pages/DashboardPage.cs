@@ -111,6 +111,17 @@ namespace AXION.UI.Pages
             _body.RowDefinitions[6].MinHeight=tight?138:149;
             _body.Height=Math.Max((tight?487:524)+extra,Math.Floor(ActualHeight)-(tight?10:20));
         }
+        // 删除正在使用的预设要先切换硬件档位（需等待固件），放到后台执行；返回是否已立即完成。
+        bool DeletePreset(string id)
+        {
+            if (string.Equals(id,_coord.Config.ActivePresetId,StringComparison.OrdinalIgnoreCase))
+            {
+                _coord.QueueDeletePreset(id);
+                return false;
+            }
+            Result(_coord.DeleteCustomPreset(id));
+            return true;
+        }
         void Result(HardwareOpResult r) { _toast(r.UserMessage,r.Success?AlertSeverity.Success:AlertSeverity.Warning); }
         void Tile(UIElement content,int col,int row)
         {
@@ -364,7 +375,7 @@ namespace AXION.UI.Pages
                     {
                         popup.IsOpen=false;
                         if (UiFactory.ConfirmSafetyAction(Window.GetWindow(this),"删除自定义预设","确认删除自定义预设「"+p.Name+"」吗？此操作不可撤销。","删除"))
-                            Result(_coord.DeleteCustomPreset(p.Id));
+                            DeletePreset(p.Id);
                     });
                     delBtn.Content=G.Label("×",15,G.Red,true);
                     delBtn.ToolTip="删除「"+p.Name+"」";
@@ -621,8 +632,8 @@ namespace AXION.UI.Pages
                         {
                             if (UiFactory.ConfirmSafetyAction(dlg, "删除自定义预设", "确认删除自定义预设「" + cp.Name + "」吗？", "确认删除"))
                             {
-                                Result(_coord.DeleteCustomPreset(cp.Id));
-                                rebuildCustomList();
+                                if (DeletePreset(cp.Id)) rebuildCustomList();
+                                else dlg.Close();
                             }
                         });
                         delBtn.Padding = new Thickness(10, 4, 10, 4);

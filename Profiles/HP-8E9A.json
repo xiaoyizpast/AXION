@@ -1,0 +1,234 @@
+{
+  "schemaVersion": 1,
+  "boardId": "8E9A",
+  "status": "experimental",
+  "marketingName": "HP HyperX OMEN MAX 16 2026 (16-ah1xxx)",
+  "referenceSku": "DB2P9PA#AB2",
+  "referenceBios": "F.05",
+  "referenceBiosDate": "2026-08-04",
+  "referenceEc": "95.21",
+  "cpuVendor": "Intel",
+  "cpuModelHint": "Intel(R) Core(TM) Ultra 9 290HX Plus",
+  "cpuTopology": {
+    "cpuidSignature": "BFEBFBFF000C0662",
+    "physicalCores": 24,
+    "logicalProcessors": 24,
+    "pCores": 8,
+    "eCores": 16,
+    "baseClockMhz": 2700,
+    "l2CacheKb": 40960,
+    "l3CacheKb": 36864,
+    "isHybrid": true
+  },
+  "gpu": {
+    "detectionMode": "nvml_dynamic",
+    "referenceModel": "NVIDIA GeForce RTX 5090 Laptop GPU",
+    "pciDeviceId": "0x2C5810DE",
+    "pciSubSystemId": "0x8E9A103C",
+    "vbiosVersion": "98.03.84.00.26",
+    "vramMb": 24463,
+    "fallbackBaseTgpW": 95,
+    "fallbackMaxTgpW": 175,
+    "nvmlSlowdownTempC": 100,
+    "nvmlShutdownTempC": 103,
+    "nvmlClockOffsetReadable": true,
+    "coreOffsetMinMhz": -200,
+    "coreOffsetMaxMhz": 200,
+    "memOffsetMinMhz": -200,
+    "memOffsetMaxMhz": 400
+  },
+  "displays": {
+    "internalPanel": "MONITOR\\SDC4234",
+    "internalResolution": "2560x1600",
+    "internalSupportedHz": [
+      60,
+      75,
+      100,
+      120,
+      240
+    ]
+  },
+  "mux": {
+    "supportedModes": [
+      1,
+      2,
+      3
+    ],
+    "observedDefaultMode": 2,
+    "supportsAdvancedOptimus": true
+  },
+  "powerLimits": {
+    "source": "GM28[8]=0x3C gives the 60 W TPP floor; PL1/PL2/TPP ceilings and IR range are carried over from 8D41 (same platform generation; 8D41 ships a 330 W adapter) and NOT verified with AXION",
+    "adapterW": 460,
+    "pl1MinW": 15,
+    "pl1MaxW": 160,
+    "pl2MinW": 15,
+    "pl2MaxW": 160,
+    "tppMinW": 60,
+    "tppMaxW": 240,
+    "irThrottleMinC": 45,
+    "irThrottleMaxC": 60,
+    "observedGM2A": {
+      "rtmpC": 76,
+      "osptPl2W": 125,
+      "osplPl1W": 125,
+      "atppW": 60
+    },
+    "powerPlanStrategy": "win11_power_overlay",
+    "availableClassicPlans": [
+      "381b4222-f694-41f0-9685-ff5bb260df2e"
+    ]
+  },
+  "thermalAndFans": {
+    "fanCount": 3,
+    "source": "GM2F firmware fan table (SSDT CPUF/GPUF/PCHF)",
+    "firmwareCpuFan100Rpm": [
+      20,
+      22,
+      24,
+      25,
+      26,
+      27,
+      28,
+      30,
+      31,
+      33,
+      34,
+      35,
+      37,
+      39,
+      40,
+      41,
+      46,
+      50,
+      54,
+      59,
+      64
+    ],
+    "firmwareGpuFan100Rpm": [
+      18,
+      20,
+      22,
+      23,
+      24,
+      25,
+      26,
+      28,
+      29,
+      31,
+      32,
+      33,
+      35,
+      37,
+      38,
+      39,
+      44,
+      48,
+      52,
+      57,
+      64
+    ],
+    "firmwareThirdFan100Rpm": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      81,
+      0,
+      81,
+      81,
+      81,
+      81,
+      81,
+      81
+    ],
+    "observedRpm": [
+      3720,
+      3540,
+      0
+    ],
+    "supportsFanQueryGM11": true,
+    "supportsFanQueryGM2D": false,
+    "gm28DesignHexHead": "CC 01 32 01 13 D1 01 0D 3C 13 0F 02",
+    "irTempSensorValid": true,
+    "supportsMaxFanGM26": true,
+    "cleanCreek": {
+      "supported": true,
+      "gm2cMaskHex": "0x07",
+      "gm2cByte0Hex": "0x21",
+      "writeVerified": false
+    }
+  },
+  "oghUiModes": [
+    "节能",
+    "平衡",
+    "狂暴",
+    "大师"
+  ],
+  "thermalModes": {
+    "status": "pending_live_verification",
+    "candidates": {
+      "balanced_L2": "0x30",
+      "performance_L7": "0x31",
+      "unleashed_L8": "0x04"
+    }
+  },
+  "lighting": {
+    "type": "per_key_rgb_and_light_bar",
+    "wmiLM01Hex": "0x4F",
+    "wmiLM02Readable": true,
+    "wmiLM04Hex": "0x80",
+    "hasPerKeyRgb": true,
+    "hasChassisLightBar": true,
+    "wmiControlsChassisLightBarOnly": true,
+    "perKeyKeyboardHid": "USB\\VID_0D62&PID_30BF (Darfon; MI_03 not confirmed by the probe)",
+    "usbHidController": "USB\\VID_03F0&PID_01C5",
+    "virtualLightingDevice": "ROOT\\OMENLIGHTING"
+  },
+  "hotkeys": {
+    "fnPerformanceShortcut": "Fn + P",
+    "omenKeyEventId": 29,
+    "omenKeyEventData": 8613,
+    "fnPerformanceEventId": 27,
+    "fnPerformanceEventData": 7
+  },
+  "pawnIoModules": {
+    "pawnIoInstalledOnSampleHost": true,
+    "msr": "IntelMSR.bin",
+    "smu": null
+  },
+  "verification": {
+    "readOnlyVerified": true,
+    "writeVerified": false,
+    "pendingChecks": [
+      "GM1A 2-byte mode writes (Eco/Balanced/Performance) and GM2A readback",
+      "GM29 PL1/PL2/TPP writes, and the real OGH ceilings (only 125/125 W observed)",
+      "GM27(1) max fan RPM on all three fans",
+      "GM2E with a 3rd byte: confirm fan 3 starts and returns to automatic control",
+      "GM22 / MUX switching including Advanced Optimus",
+      "Darfon 0D62:30BF MI_03 per-key RGB and WMI light bar",
+      "IntelMSR.bin read-only dump",
+      "CleanCreek reverse fan bytes before enabling"
+    ],
+    "externalEvidence": [
+      "P4R1H/ohman#199 (BIOS F.06, RTX 5090): GM1A 0x31 raises the enforced GPU limit from 95 W to 175 W; max fan, manual levels and return to automatic work; GM28 bytes identical",
+      "seakyy/OmenMon-Reborn#243: fan sweep reaches 6360 / 6400 RPM",
+      "omenspace/omen-space#371 (RTX 5070 Ti SKU): 0D62:30BF per-key keyboard via HID LampArray, light bar via the WMI colour table, no Hybrid graphics mode"
+    ]
+  },
+  "fan": {
+    "maxSafeRpm": 6400,
+    "maxGpuRpm": 6400,
+    "minNonZeroRpm": 2000,
+    "cleanCreekWriteAllowed": false
+  }
+}
