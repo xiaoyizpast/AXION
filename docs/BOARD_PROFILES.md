@@ -20,7 +20,8 @@
 | 风扇数量 / 上限 | 双扇 / `5400 RPM` | **双扇 / `6000 / 5800 RPM`**（`GM27(1)` 强冷） | **双扇 / `5300 RPM`**（`GM28[2]=0x35`，`GM27(1)` 实测 `5208 RPM`，`GM2E` 精准定速） | **双扇 / `4800 / 5100 RPM`**（`DSDT P1F1=0x30 / P1F2=0x33`，`GM27(1)` 实测 `4813 / 5133 RPM`） | **三风扇 / `6400 / 6400 RPM` + 第三扇 `8100 RPM`**（固件风扇表 `GM2F`，第三方工具实测主风扇 `6360 / 6400 RPM`；第三扇按表随主风扇启停，写入未实测） |
 | 逆转除尘 (`GM2C`) | 支持 | 硬件掩码 `0x03`（待实测转速字节） | **不支持**（`GM35/GM36 RC=5`，已锁定禁用） | **不支持**（`GM35/GM36 RC=5`，已锁定禁用） | 硬件掩码 `0x07`（已锁定禁用） |
 | 键盘与机身灯效 | 四区 RGB（Dojo `LM0B data[0]=0x01`） | **双路独立控制**：Darfon HID 单键 RGB + WMI D 面灯带 | **全键盘单色白光背光**（`LM01=0x06`，`0x20009/0x05` 开关与亮度，无灯带） | **四区 WMI RGB**（`LM02/LM03/LM04/LM05`，`LM0B` 为空桩，自动走 Basic `LM03` 驱动静态 + 9 种动效与亮度缩放） | **双路独立控制**：Darfon HID `0D62:30BF` 单键 RGB + WMI 灯带（第三方工具实测可用 HID LampArray 控制；AXION 使用的 `MI_03` 接口未实测） |
-| CPU 传感与 PawnIO | `AMDFamily17.bin` + `RyzenSMU.bin` | 只读 `IntelMSR.bin` + 原生无驱 RAPL 回退 | 只读 `IntelMSR.bin` + 原生无驱 RAPL 回退 | `AMDFamily17.bin` + `RyzenSMU.bin`（SMU `0.84.105.0` 实机直连） | 只读 `IntelMSR.bin` + 原生无驱 RAPL 回退 |
+| CPU 传感与 PawnIO | `AMDFamily17.bin` + `RyzenSMU.bin` | `IntelMSR.bin` 遥测与功耗墙核对 + 原生无驱 RAPL 回退 | `IntelMSR.bin` 遥测与功耗墙核对 + 原生无驱 RAPL 回退 | `AMDFamily17.bin` + `RyzenSMU.bin`（SMU `0.84.105.0` 实机直连） | `IntelMSR.bin` 遥测与功耗墙核对 + 原生无驱 RAPL 回退 |
+| CPU 功耗墙核对 (`0x610`) | 不适用 (AMD) | 支持（需 PawnIO），待实测 | 支持（需 PawnIO），待实测 | 不适用 (AMD) | 支持（需 PawnIO），待实测 |
 | 实机验证 | ✅ 已实机验证 | ✅ 远程 SSH 实机联调通过 | ✅ 远程 SSH 实机联调通过 | ✅ 远程 SSH 实机联调通过 | ⚠️ 只读探测包 + 固件反编译，并参考同机型公开实测；AXION 自身写入未实测 |
 
 ## 档案文件

@@ -209,11 +209,11 @@ namespace AXION.Hardware
     /// <summary>
     /// PawnIO 签名内核驱动统一硬件层（AMD Zen 5 SMN 温度 + CPPC/RAPL MSR + Fire Range SMU）。
     /// 安全铁律：
-    ///   - 严格白名单：MSR 写入仅允许 0xC00102B3 (CPPC_REQ)，绝不写 P-State 表 0xC0010064！
+    ///   - 严格白名单：MSR 写入仅允许 AMD 0xC00102B3 (CPPC_REQ) 与 Intel 0x610 (封装功耗墙，仅由 IntelPowerLimitGuard 调用)，绝不写 P-State 表 0xC0010064！
     ///   - 彻底禁止裸 EC 端口 (0x62/0x66) 后台轮询，杜绝与 Windows ACPI.sys 抢占引发 ACPI ID=13/15 与伪断电；
     ///   - SMU/SMN 访问强制持有 Global\Access_PCI 互斥锁。
     /// </summary>
-    public class PawnIoHal : IDisposable
+    public class PawnIoHal : IDisposable, IPackageLimitPort
     {
         private const uint SMN_THM_TCON_CUR_TMP = 0x00059800;
 
@@ -223,7 +223,7 @@ namespace AXION.Hardware
         private const uint MSR_AMD_PKG_ENERGY = 0xC001029B;
         private const uint MSR_AMD_CPPC_REQ = 0xC00102B3;
 
-        // Intel Core Ultra (Arrow Lake / 8D41) 严格只读 MSR 常量（v1.2.0 禁止任何 Intel MSR 写入）
+        // Intel MSR 常量：除 0x610 封装功耗墙外一律只读，禁止写入电压、倍频与温度目标
         private const uint MSR_INTEL_MPERF = 0x000000E7;
         private const uint MSR_INTEL_APERF = 0x000000E8;
         private const uint MSR_INTEL_TEMP_TARGET = 0x000001A2;
@@ -274,7 +274,7 @@ namespace AXION.Hardware
             {
                 if (_isIntelPlatform)
                 {
-                    if (MsrReady) return "已连接 · IntelMSR 只读封装温度/功耗遥测正常";
+                    if (MsrReady) return "已连接 · IntelMSR 温度/功耗遥测与功耗墙核对正常";
                     if (!IsDriverInstalled) return "未安装 PawnIO 驱动（已自动启用 Windows 原生无驱频率/功耗遥测；可选安装 pawnio.eu 提升测温响应）";
                     return "PawnIO 已安装但 IntelMSR.bin 未就绪：" + (string.IsNullOrEmpty(_lastInitError) ? "请确认管理员权限与 modules 目录完整" : _lastInitError);
                 }
@@ -323,7 +323,7 @@ namespace AXION.Hardware
 
             if (_isIntelPlatform)
             {
-                AppLogger.Info("PAWNIO", "检测到 Intel 平台，启用严格只读 IntelMSR.bin 遥测（禁用 AMD SMU/CPPC 与一切 MSR 写入）");
+                AppLogger.Info("PAWNIO", "检测到 Intel 平台，启用 IntelMSR.bin 遥测与功耗墙核对（仅允许写 0x610，禁用 AMD SMU/CPPC 与其他 MSR 写入）");
                 try
                 {
                     _intelMod = new PawnModuleHandle("IntelMSR.bin");
@@ -740,6 +740,23 @@ namespace AXION.Hardware
             {
                 PawnIoDll.SetThreadAffinityMask(thread, prev);
             }
+        }
+
+        bool IPackageLimitPort.Ready { get { return _isIntelPlatform && _intelMod != null; } }
+
+        bool IPackageLimitPort.TryRead(out ulong unitMsr, out ulong limitMsr)
+        {
+            limitMsr = 0;
+            return TryReadIntelMsrInternal(MSR_INTEL_RAPL_PWR_UNIT, 0, out unitMsr)
+                && TryReadIntelMsrInternal(MSR_INTEL_PKG_POWER_LIMIT, 0, out limitMsr);
+        }
+
+        /// <summary>硬编码白名单写入器：Intel 平台只允许写 MSR_PKG_POWER_LIMIT (0x610)。</summary>
+        bool IPackageLimitPort.TryWrite(ulong limitMsr)
+        {
+            if (!_isIntelPlatform || _intelMod == null) return false;
+            ulong[] o; int g;
+            return _intelMod.ExecuteHr("ioctl_write_msr", new ulong[] { MSR_INTEL_PKG_POWER_LIMIT, limitMsr }, 0, out o, out g) == 0;
         }
 
         private bool TryReadMsrInternal(uint msr, int cpuIdx, out ulong val)

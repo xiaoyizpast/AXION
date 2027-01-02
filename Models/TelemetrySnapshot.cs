@@ -27,6 +27,7 @@ namespace AXION.Models
         public int ActivePl1W { get; set; }             // EC 0x37 OSPL / GM2A[4]
         public int ActivePl2W { get; set; }             // EC 0x38 OSPT / GM2A[3]
         public int ActiveAtppW { get; set; }            // GM2A[7]
+        public string CpuLimitStatus { get; set; }      // Intel：CPU 实际执行的功耗墙核对结果，空 = 无需核对
         public int CppcMaxPerf { get; set; }
         public int CppcMinPerf { get; set; }
         public int CppcEpp { get; set; }

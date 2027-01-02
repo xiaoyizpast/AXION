@@ -57,6 +57,7 @@ namespace AXION.UI.Pages
             };
             root.Children.Add(UiFactory.CreateSettingRowCard("\uE72E","高级模式",
                 coord.Advanced ? "已开启。关闭后保留高级配置，重启进入普通模式。" :
+                coord.ConsentNeedsReview ? "使用条款已更新，需重新阅读并同意后才能开启。原有高级配置仍保留。" :
                 "解锁手动调速、自定义风扇曲线、功耗和自动化。开启前需同意免责条款与风险警告。",access));
             _guardState = new TextBlock { Foreground=UiFactory.TextSecondary, FontSize=13,
                 VerticalAlignment=VerticalAlignment.Center };

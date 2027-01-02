@@ -1,6 +1,6 @@
 # AXION · 轴子
 
-**HP OMEN 多主板 Windows 性能控制台** · `v1.5.3` · Windows x64 · .NET Framework 4.8 · MIT
+**HP OMEN 多主板 Windows 性能控制台** · `v1.5.4` · Windows x64 · .NET Framework 4.8 · MIT
 
 AXION 将 CPU/GPU 实时遥测、双风扇调速、四档性能调度、功耗预算（PL1 / PL2 / TPP）、显卡 MUX 切换与键盘/灯带控制集成于单一轻量桌面窗口中。日常使用可交由 BIOS 自动控扇，高负载时一键开启强冷；手动定速、自定义风扇曲线与深度功耗调校置于高级模式并配有独立后台温控守护。
 
@@ -14,7 +14,7 @@ AXION 将 CPU/GPU 实时遥测、双风扇调速、四档性能调度、功耗�
 
 ### 暗影精灵各机型适配一览
 
-截至 v1.5.3，AXION 已适配 **5 块主板**。**是否支持只看主板 ID，不看商品名**：同一型号可能用不同主板，例如 `16-ap1` 有 `8F06`（已验证）和 `8F21`（未适配）两种。
+截至 v1.5.4，AXION 已适配 **5 块主板**。**是否支持只看主板 ID，不看商品名**：同一型号可能用不同主板，例如 `16-ap1` 有 `8F06`（已验证）和 `8F21`（未适配）两种。
 
 | 标记 | 含义 |
 | --- | --- |
@@ -98,7 +98,8 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 | --- | --- |
 | **系统与权限** | Windows x64，依赖系统自带 .NET Framework 4.8。实机模式需要管理员权限；S0 现代待机机型（`8D41` / `8D3F` / `8E9A`）自动启用 Win11 Power Overlay 电源联动 |
 | **防冲突与一键暂止** | 自动检测 OGH 后台进程与 `HPOmenCap` 系统服务，首页提供一键暂止入口，避免多软件同时抢控风扇与功耗；冷启动自动同步当前预设功耗 |
-| **CPU 遥测与 PawnIO** | 随包内置官方签名 [PawnIO](https://pawnio.eu/) 模块（`modules\AMDFamily17.bin` / `RyzenSMU.bin` / `IntelMSR.bin`，Intel 严格只读），不含驱动本体；安装官方驱动后支持在「设置与诊断」免重启热重连，未安装时自动回退 Windows 原生无驱 `% Processor Performance` + `Energy Meter (RAPL)` 遥测 |
+| **CPU 遥测与 PawnIO** | 随包内置官方签名 [PawnIO](https://pawnio.eu/) 模块（`modules\AMDFamily17.bin` / `RyzenSMU.bin` / `IntelMSR.bin`，Intel 仅核对并压低封装功耗墙 `0x610`，其余寄存器只读），不含驱动本体；安装官方驱动后支持在「设置与诊断」免重启热重连，未安装时自动回退 Windows 原生无驱 `% Processor Performance` + `Energy Meter (RAPL)` 遥测 |
+| **Intel 功耗墙核对**（1.5.4 新增） | 适用于 `8D41` / `8D3F` / `8E9A`，需安装 PawnIO。主板接口返回成功不代表 CPU 已执行限制，因此每秒核对 CPU 自身的功耗墙，偏高时压低并读回确认，结果显示在首页「系统资源」。没有 PawnIO 时只能请求固件限制。**此功能待实机验证** |
 | **GPU 遥测** | 通过 NVIDIA 驱动自带 NVML 动态读取型号、温度、功耗、核心频率与默认/最大 TGP |
 | **分机型软件内更新** | 「设置 → 检查更新」按当前主板 ID 与通道（`verified` / `experimental`）自动筛选 GitHub Release 并强制校验 SHA-256，已验证机型默认不误收实验版 |
 | **配置完全隔离** | 实机配置、模拟配置与日志按主板独立保存于 `%LOCALAPPDATA%\AXION\Profiles\HP-<BoardId>`（如 `HP-8F06`、`HP-8D41`、`HP-8D3F`、`HP-8E35`、`HP-8E9A`），绝不跨机型混用 |
@@ -109,7 +110,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 | --- | --- |
 | **安全预览界面** | 解压便携包后双击 `Run-AXION-Sim.bat`（或指定机型模拟：`Run-AXION-Sim-8D41.bat` / `Run-AXION-Sim-8D3F.bat` / `Run-AXION-Sim-8E35.bat` / `Run-AXION-Sim-8E9A.bat`），确认标题栏显示「模拟模式」 |
 | **实机使用** | 确认主板在支持列表内，退出或暂止其他控扇软件，再运行 `AXION.exe`（从强制模拟切回实机请用 `Run-AXION-Admin.bat`） |
-| **安装到系统** | 运行 `AXION-Setup-v1.5.3-x64.exe`，默认安装到 `Program Files\AXION` 并自带 `modules\` 模块目录 |
+| **安装到系统** | 运行 `AXION-Setup-v1.5.4-x64.exe`，默认安装到 `Program Files\AXION` 并自带 `modules\` 模块目录 |
 | **安全退出** | 先切回「自动」控扇，确认转速与温度正常后再从托盘菜单退出（直接点右上角关闭默认最小化至托盘） |
 
 > 当前发行版未进行商业代码签名，请仅从本仓库 [Releases](https://github.com/xiaoyizpast/AXION/releases) 下载并核对 `SHA256SUMS.txt`，切勿为此关闭 Windows 安全防护。
@@ -118,7 +119,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 - **普通模式**：提供系统总览、四档切换（节能 / 平衡 / 狂暴 / 大师）、大师模式基础功耗滑条、自动/强冷风扇控制、对应机型的键盘/灯带控制与软件更新。
 - **强冷**：按当前主板硬件上限触发全速散热（`8F06` 5400 RPM、`8D41` 原生 `GM27(1)` 6000/5800 RPM、`8D3F` 原生 `GM27(1)` 5300 RPM、`8E35` 原生 `GM27(1)` 4800/5100 RPM、`8E9A` 原生 `GM27(1)` 6400 RPM）；再次点击或切换「自动」即交还 BIOS 控扇。
-- **高级模式**：在设置中阅读免责条款与风险提示并双确认重启后开启，解锁手动精准定速、自定义温控曲线、自定义性能预设增删、功耗墙与频率/显卡高级调节。Win 键锁每次启动默认关闭。
+- **高级模式**：1.5.4 修订了使用条款，已开启的用户升级后会先回到普通模式，在设置中重新同意即可恢复，原有配置会保留。在设置中阅读免责条款与风险提示并双确认重启后开启，解锁手动精准定速、自定义温控曲线、自定义性能预设增删、功耗墙与频率/显卡高级调节。Win 键锁每次启动默认关闭。
 - **双进程后台守护**：实机会话自动伴随独立守护进程运行（任务管理器中可见两个 `AXION.exe` 属正常现象），主进程异常退出时自动尝试恢复 BIOS 自动控扇。
 
 完整档位映射、温控保护与故障排查请见 [使用指南](docs/GUIDE.md)。
@@ -138,7 +139,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 .\AXION.exe --sim
 ```
 
-打包安装程序、便携压缩包并运行全套本地验收（比对版本号、SHA-256、嵌入式主板档案、双守护退出码、37 组自动化自检与 WPF 渲染烟雾测试，不会写入实体硬件）：
+打包安装程序、便携压缩包并运行全套本地验收（比对版本号、SHA-256、嵌入式主板档案、双守护退出码、46 组自动化自检与 WPF 渲染烟雾测试，不会写入实体硬件）：
 
 ```powershell
 .\build-installer.ps1
@@ -147,7 +148,7 @@ Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
 
 ## 验证范围与问题反馈
 
-当前版本包含 **45 组自动化自检**（覆盖五主板 `8F06`/`8D41`/`8D3F`/`8E35`/`8E9A` 边界与隔离护栏、固件回退锁存与除尘故障中止、Darfon `0D62:54BF` 单键 HID 构帧、单色白光背光与无 Dojo 四区 Basic 路由、Intel 只读 MSR 解码、无驱 CPU 遥测、自定义预设增删与分机型更新路由）与 WPF 全页面渲染烟雾测试。
+当前版本包含 **46 组自动化自检**（覆盖五主板 `8F06`/`8D41`/`8D3F`/`8E35`/`8E9A` 边界与隔离护栏、固件回退锁存与除尘故障中止、Darfon `0D62:54BF` 单键 HID 构帧、单色白光背光与无 Dojo 四区 Basic 路由、Intel MSR 解码与功耗墙核对、条款修订后的重新同意、无驱 CPU 遥测、自定义预设增删与分机型更新路由）与 WPF 全页面渲染烟雾测试。
 
 反馈问题时请附上：AXION 版本号、主板 ID、BIOS 版本、供电状态、当前档位、复现步骤以及目标与实测 RPM，并隐去设备序列号和个人路径。若遇风扇持续无响应或温度异常，请第一时间停止高负载并切回「自动」。
 

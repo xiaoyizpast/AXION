@@ -213,7 +213,7 @@ namespace AXION.Models
 
     public class AppConfig
     {
-        public const int ConsentRevision = 2;
+        public const int ConsentRevision = 3;
         public bool AdvancedModeEnabled { get; set; }
         public int AcceptedWarningVersion { get; set; }
         public string StandardPresetId { get; set; }

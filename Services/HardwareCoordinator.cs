@@ -21,6 +21,7 @@ namespace AXION.Services
         private readonly HpBiosWmiClient _wmi = new HpBiosWmiClient();
         private readonly HpBiosSettingsClient _biosSettings = new HpBiosSettingsClient();
         private readonly PawnIoHal _pawnIo = new PawnIoHal();
+        private readonly IntelPowerLimitGuard _cpuLimit;
         private readonly NvmlGpuClient _nvml = new NvmlGpuClient();
         private readonly SystemTelemetryClient _sys = new SystemTelemetryClient();
         private volatile bool _boost;
@@ -76,6 +77,18 @@ namespace AXION.Services
         private AppConfig _config;
         private readonly AppConfig _storage;
         public bool Advanced { get; private set; }
+        /// <summary>曾开启高级模式，但条款已修订，需重新同意；高级配置仍保留。</summary>
+        internal bool ConsentNeedsReview { get { return !Advanced && _storage.AdvancedModeEnabled; } }
+
+        /// <summary>条款修订后的提示只弹一次；设置页说明会一直保留到重新同意。</summary>
+        internal bool TakeConsentNotice()
+        {
+            if (!ConsentNeedsReview || _storage.AcceptedWarningVersion == 0) return false;
+            _storage.AcceptedWarningVersion = 0;
+            SaveConfigQuiet();
+            return true;
+        }
+
         private static HardwareOpResult AdvancedOnly()
         {
             return HardwareOpResult.Fail("请先在设置中阅读警告并启用高级模式");
@@ -285,6 +298,7 @@ namespace AXION.Services
             if (!Advanced) _config = _storage.StandardCopy();
             _simWinLock = _config.WinLockEnabled;
             _coManager = new CurveOptimizerManager(_pawnIo, IsSimulationMode);
+            _cpuLimit = new IntelPowerLimitGuard(_pawnIo, IsSimulationMode ? null : ConfigStore.DataDir, IntelPowerLimitGuard.ReadBootId);
             _cleanCreek = new CleanCreekController(_wmi);
             _lighting = new LightingController(_wmi);
             _lighting.FrameRendered += delegate(string[] hex4)
@@ -566,6 +580,7 @@ namespace AXION.Services
             if (_guardFailed || _disposed) return;
             _guardFailed=true; _boost=false;
             AppLogger.Error("GUARD",reason);
+            try { _cpuLimit.Release(); } catch (Exception ex) { AppLogger.Warn("GUARD","恢复 CPU 功耗墙出现异常",ex.Message); }
             _lighting.StopAnimation();
             if (_guard!=null && _guard.Healthy) _guard.Rescue();
             else if (_guard!=null && !_guard.Tripped) RestoreSafeHardwareState();
@@ -956,6 +971,8 @@ namespace AXION.Services
                 if (snap.CpuEstFreqMhz <= 0 && fbFreq > 0) snap.CpuEstFreqMhz = fbFreq;
                 if (snap.CpuPackageWatts <= 0.1 && fbWatts > 0.1) snap.CpuPackageWatts = fbWatts;
             }
+            SyncCpuLimit(snap.CpuPackageWatts);
+            snap.CpuLimitStatus = _cpuLimit.Describe();
 
             snap.SmuVersion = _pawnIo.SmuVersionStr;
             snap.BatteryHealthManagerValue = _cachedBiosSnap.BatteryHealthManager;
@@ -1151,6 +1168,39 @@ namespace AXION.Services
         internal static bool MayAdjustIrLimit(bool advanced, string presetId, bool fallbackLatched)
         {
             return !fallbackLatched && (advanced || string.Equals(presetId, "unleashed", StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// CPU 侧应执行的功耗墙；0 = 不限制。滑块在机型上限时表示“交给固件”，不额外压低。
+        /// 普通模式的非大师档由固件管理，与 GM29 的下发条件保持一致。
+        /// </summary>
+        internal static void ResolveCpuLimitTarget(bool controlled, BoardProfile bp, int pl1W, int pl2W, int reductionW, out int target1, out int target2)
+        {
+            target1 = target2 = 0;
+            if (!controlled || bp == null || !bp.IsIntel) return;
+            int pl1 = Math.Max(bp.Pl1MinW, Math.Min(bp.Pl1MaxW, pl1W) - Math.Max(0, reductionW));
+            int pl2 = Math.Max(pl1, Math.Min(bp.Pl2MaxW, pl2W));
+            if (pl1 < bp.Pl1MaxW) target1 = pl1;
+            if (pl2 < bp.Pl2MaxW) target2 = pl2;
+        }
+
+        // GM29 的“成功”不代表 CPU 已执行（固件无条件返回成功），Intel 机型每秒核对一次 CPU 自身的功耗墙。
+        private void SyncCpuLimit(double packageWatts)
+        {
+            BoardProfile bp = BoardProfileRegistry.Active;
+            if (IsSimulationMode || _disposed || !_liveReady || _suspended || _guardFailed || bp == null || !bp.IsIntel) return;
+            PresetProfile p = _config.GetActivePreset();
+            int target1, target2;
+            ResolveCpuLimitTarget(MayAdjustIrLimit(Advanced, p.Id, _thermalFallbackLatched), bp,
+                p.CpuPl1W, p.CpuPl2W, _irPl1ReductionW, out target1, out target2);
+            string warning = _cpuLimit.Reconcile(target1, target2, packageWatts);
+            if (warning != null) RaiseNotice(warning, AlertSeverity.Warning);
+        }
+
+        private string CpuLimitSuffix()
+        {
+            string text = _cpuLimit.Describe();
+            return string.IsNullOrEmpty(text) ? "" : " · " + text;
         }
 
         internal static int NextReduction(int current, int ir, AppConfig cfg)
@@ -1661,7 +1711,7 @@ namespace AXION.Services
                 SaveConfigQuiet();
                 PollTelemetryTick();
                 return HardwareOpResult.Ok(string.Format("大师模式已生效：PL1 {0}W / PL2 {1}W / TPP {2}W · 动态增强 {3} · 机身温限 {4}",
-                    s1, s2, st, gpuPpab ? "开" : "关", irEnabled ? (safeIr + "°C") : "关"));
+                    s1, s2, st, gpuPpab ? "开" : "关", irEnabled ? (safeIr + "°C") : "关") + CpuLimitSuffix());
             }
         }
 
@@ -1702,7 +1752,9 @@ namespace AXION.Services
                 }
                 p.CpuPl1W = s1; p.CpuPl2W = s2; p.TppW = st;
                 SaveConfigQuiet();
-                return result;
+                if (IsSimulationMode) return result;
+                SyncCpuLimit(0);
+                return HardwareOpResult.Ok(result.UserMessage + CpuLimitSuffix());
             }
         }
 
@@ -2606,6 +2658,7 @@ namespace AXION.Services
         public void RestoreSafeHardwareState()
         {
             try { _lighting.Dispose(); } catch { }
+            try { _cpuLimit.Release(); } catch (Exception ex) { AppLogger.Warn("SAFE_EXIT","恢复 CPU 功耗墙出现异常",ex.Message); }
             bool safe=true;
             try
             {
