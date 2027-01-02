@@ -44,6 +44,16 @@ namespace AXION.Hardware
         private static readonly object StaticBoardLock = new object();
         private static bool _staticBoardLoaded;
         private static string _cachedBoardProduct = "";
+
+        /// <summary>仅供 --selftest：让本进程按指定主板识别，验证自检在每个机型上都成立。</summary>
+        internal static void OverrideBoardForSelfTest(string boardId)
+        {
+            lock (StaticBoardLock)
+            {
+                _cachedBoardProduct = boardId;
+                _staticBoardLoaded = true;
+            }
+        }
         private static string _cachedBiosVersion = "";
         [StructLayout(LayoutKind.Sequential)]
         private struct FILETIME

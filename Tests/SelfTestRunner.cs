@@ -158,6 +158,8 @@ namespace AXION.Tests
         {
             try
             {
+                // 每项都从 8F06 档案开始：创建非隔离协调器会切到本机真实主板，不能影响后面的用例
+                BoardProfileRegistry.ResetToDefault();
                 body();
                 list.Add(new TestCaseResult { Name = name, Passed = true, Detail = "OK" });
             }
@@ -376,6 +378,16 @@ namespace AXION.Tests
                     };
                     coord.RehearseFanRelease(true);
                     Assert(!HpBiosWmiClient.TestDoubleCalled("GM29"), "固件回退 L2 时不得补写高功耗墙");
+
+                    // 2 字节机型交还风扇不发 GM1A，功耗墙未被重置，因此也不补写
+                    foreach (string id in new[] { "8D41", "8D3F", "8E35", "8E9A" })
+                    {
+                        Assert(BoardProfileRegistry.SelectBoard(id), "切换主板失败");
+                        HpBiosWmiClient.ResetTestDouble();
+                        HpBiosWmiClient.TestDoubleEnabled = true;
+                        Assert(coord.RehearseFanRelease(true).Success && HpBiosWmiClient.TestDoubleCalled("GM27") && HpBiosWmiClient.TestDoubleCalled("GM2E")
+                            && !HpBiosWmiClient.TestDoubleCalled("GM1A") && !HpBiosWmiClient.TestDoubleCalled("GM29"), id + " 交还风扇的写入序列不符");
+                    }
                 }
             }
             finally { HpBiosWmiClient.ResetTestDouble(); }
@@ -514,6 +526,8 @@ namespace AXION.Tests
                 AppConfig cfg = new AppConfig { ForceSimulationMode = true, AdvancedModeEnabled = true, AcceptedWarningVersion = AppConfig.ConsentRevision };
                 using (HardwareCoordinator coord = new HardwareCoordinator(cfg, true, false))
                 {
+                    // 构造时已切到本机主板；除尘只在 8F06 开放，演练前切回
+                    BoardProfileRegistry.ResetToDefault();
                     coord.Initialize();
                     string aborted = null;
                     coord.SessionAborted += delegate(string reason) { aborted = reason; };

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$version = '1.5.2'
+$version = '1.5.3'
 $setup = Join-Path $dist "AXION-Setup-v$version-x64.exe"
 $zip = Join-Path $dist "AXION-v$version-Portable-x64.zip"
 $exe = Join-Path $root 'AXION.exe'
@@ -82,4 +82,23 @@ foreach ($arg in @('--guard','--guard-test','--selftest')) {
     if ($p.ExitCode -ne $expected) { throw "$arg exit code $($p.ExitCode)" }
     Write-Host "PASS  $arg exit $expected"
 }
+# On real hardware the self-test detects the actual board; cover every supported one.
+$runs = @{}
+foreach ($board in @('8F06','8D41','8D3F','8E35','8E9A')) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $exe, "--selftest --report-stdout --sim-board $board"
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($psi)
+    $runs[$board] = @($p, $p.StandardOutput.ReadToEndAsync())
+}
+$failed = @()
+foreach ($board in $runs.Keys) {
+    $p = $runs[$board][0]
+    if (!$p.WaitForExit(90000)) { $p.Kill(); $failed += "$board timeout"; continue }
+    if ($p.ExitCode -ne 0) {
+        $failed += $board
+        $runs[$board][1].Result.Split("`n") | Where-Object { $_ -match '\[FAIL\]' } | ForEach-Object { Write-Host "$board $_" }
+    } else { Write-Host "PASS  --selftest on $board" }
+}
+if ($failed.Count) { throw "Self-test failed: $($failed -join ', ')" }
 Get-Content -LiteralPath (Join-Path $root 'selftest_report.txt') -Encoding UTF8 | Select-Object -Last 3
